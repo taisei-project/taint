@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: taint
+Description: Taint is a stripped-down Tint with ungoogled build systems
+URL: https://github.com/taisei-project/taint
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -ltaint @PKGCONFIG_TAINT_LIBS@
+Cflags: -I${includedir}
