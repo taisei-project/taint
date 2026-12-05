@@ -1,0 +1,28 @@
+name: Build
+on: [push, pull_request]
+jobs:
+  build-cmake:
+    name: 'CMake shared=${{ matrix.shared-taint }} shared-spirv=${{ matrix.shared-spirv-tools }} (${{ matrix.os }})'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        shared-spirv-tools: [true, false]
+        shared-taint: [true, false]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-ninja
+      - uses: TheMrMilchmann/setup-msvc-dev@v4
+        if: ${{ matrix.os == 'windows-latest' }}
+        with:
+          arch: x64
+      - name: Configure (CMake)
+        run: |
+          cmake -S . -B build -GNinja -DCMAKE_INSTALL_PREFIX=prefix -DTAINT_SHARED_SPIRV_TOOLS=${{ matrix.shared-spirv-tools }} -DBUILD_SHARED_LIBS=${{ matrix.shared-taint }}
+      - name: Build (CMake)
+        run: |
+          cmake --build build
+      - name: Install (CMake)
+        run: |
+          cmake --install build
