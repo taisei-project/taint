@@ -1,13 +1,14 @@
-
-#include <stdlib.h>
-#include <sys/ucontext.h>
 #include <taint.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(int argc, char **argv) {
-	(void)argc;
-	(void)argv;
+
+	if (argc > 1) {
+		fprintf(stderr, "Usage: %s\n", argv[0]);
+		return 1;
+	}
 
 	size_t buf_size = 4096;
 	size_t buf_fill = 0;
