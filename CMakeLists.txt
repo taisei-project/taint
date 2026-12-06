@@ -527,11 +527,6 @@ if(TAINT_INSTALL)
     configure_file(cmake/TaintConfig.cmake "TaintConfig.cmake" COPYONLY)
     install(FILES cmake/TaintConfig.cmake DESTINATION "${TAINT_INSTALL_CMAKEDIR}")
 
-    if(TAINT_BUILD_SHARED_LIBS)
-        set(PKGCONFIG_TAINT_LIBS "")
-    else()
-        set(PKGCONFIG_TAINT_LIBS "-ltaint_tint -lSPIRV-Tools-opt -lSPIRV-Tools")
-    endif()
     configure_file(cmake/taint.pc.in taint.pc @ONLY)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/taint.pc" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
 

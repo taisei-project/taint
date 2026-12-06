@@ -6,5 +6,7 @@ Name: taint
 Description: Taint is a stripped-down Tint with ungoogled build systems
 URL: https://github.com/taisei-project/taint
 Version: @PROJECT_VERSION@
-Libs: -L${libdir} -ltaint @PKGCONFIG_TAINT_LIBS@
+Requires.private: SPIRV-Tools
+Libs: -L${libdir} -ltaint
+Libs.private: -ltaint_tint
 Cflags: -I${includedir}
