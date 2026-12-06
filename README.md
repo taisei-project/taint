@@ -14,17 +14,27 @@ a long time because Dawn is huge.
 
 ## Building
 
-Taint uses the [Meson](https://mesonbuild.com/) build system. It depends on `SPIRV-Headers` and `SPIRV-Tools`. It can be
-used as a meson subproject, or installed into the system. When installed, a `pkgconfig` file is provided for integration
-with other build systems.
+### Meson
 
-Unfortunately, Tint is naughty and likes to play with SPIRV-Tools-opt's private parts. For that reason, we pull in 
-our mesonified fork of `SPIRV-Tools` and link it statically. It's based on a stable version of SPIRV-Tools (currently
-`v2026.4`), and may need to be occasionally updated manually if a new version of Tint breaks. Thank google for not 
-giving a shit; at least we don't pin random git commits here.
+Taint uses [Meson](https://mesonbuild.com/) as its primary and recommended build system. You can use it as a meson
+subproject or install it system-wide. When installed, a `pkgconfig` file is provided for integration with other build
+systems. Optionally, CMake package config files are also installed if CMake is available at build time and the
+`install_cmake` option hasn't been disabled.
 
-## B-but why not CMake??
+Tint (and therefore Taint) depends on `SPIRV-Headers` and `SPIRV-Tools`. Unfortunately, Tint is naughty and likes to
+play with `SPIRV-Tools-opt`'s private parts. For that reason, we pull in our [mesonified fork of
+`SPIRV-Tools`](https://github.com/taisei-project/SPIRV-Tools/tree/meson-2026.4) and link it statically. It's based on a
+stable version of `SPIRV-Tools` (currently `v2026.4`), and may need to be occasionally updated manually if a new version
+of Tint breaks. Thank google for not giving a shit; at least we don't pin random git commits here.
 
-Because I hate CMake, I don't use CMake, and I want nothing to do with CMake. You're free to contribute a CMake build
-system if you're willing to maintain it. Should be easier than attempting to use whatever horrors google came up with.
-Before you do that though, I'd recommend seeing if pkgconfig works for your needs.
+If installing the static variant, all objects are merged into a single 'fat' `libtaint.a` library.
+
+### CMake
+
+The CMake build system exists because I am unfortunately unable to force everyone to abandon CMake and rewrite their
+stuff in Meson, as nice as that would be. Use it if you need to integrate Taint into an existing CMake-based project and
+the `taint.pc` and `FindTaint.cmake` provided by the Meson install don't work for you. In particualr, it's useful if
+your project already links to its own version of `SPIRV-Tools`.
+
+The CMake build has been contributed by @madebr for use in
+[SDL_shadercross](https://github.com/libsdl-org/SDL_shadercross).
