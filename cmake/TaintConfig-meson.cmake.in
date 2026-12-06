@@ -1,0 +1,53 @@
+@PACKAGE_INIT@
+
+if(TARGET Taint::Taint)
+    return()
+endif()
+
+set(_taint_libdir "${PACKAGE_PREFIX_DIR}/@LIBDIR@")
+set(_taint_bindir "${PACKAGE_PREFIX_DIR}/@BINDIR@")
+set(_taint_incdir "${PACKAGE_PREFIX_DIR}/@INCLUDEDIR@")
+
+set(_taint_shared "@SHARED_NAME@")
+set(_taint_static "@STATIC_NAME@")
+set(_taint_implib "@IMPLIB_NAME@")
+
+if(_taint_shared AND NOT TARGET Taint::Taint-shared)
+    add_library(Taint::Taint-shared SHARED IMPORTED)
+
+    set_target_properties(Taint::Taint-shared PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_taint_incdir}")
+
+    if(_taint_implib)
+        set_target_properties(Taint::Taint-shared PROPERTIES
+            IMPORTED_IMPLIB "${_taint_libdir}/${_taint_implib}"
+            IMPORTED_LOCATION "${_taint_bindir}/${_taint_shared}")
+    else()
+        set_target_properties(Taint::Taint-shared PROPERTIES
+            IMPORTED_LOCATION "${_taint_libdir}/${_taint_shared}")
+    endif()
+endif()
+
+if(_taint_static AND NOT TARGET Taint::Taint-static)
+    enable_language(CXX)
+
+    add_library(Taint::Taint-static STATIC IMPORTED)
+
+    # NOTE: meson currently bundles everything into one fat library;
+    # this needs updating if we ever allow linking to the system SPIRV-Tools somehow
+
+    set_target_properties(Taint::Taint-static PROPERTIES
+        IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+        IMPORTED_LOCATION "${_taint_libdir}/${_taint_static}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_taint_incdir}")
+endif()
+
+add_library(Taint::Taint INTERFACE IMPORTED)
+
+if(TARGET Taint::Taint-shared AND NOT (Taint_PREFER_STATIC AND TARGET Taint::Taint-static))
+    set_target_properties(Taint::Taint PROPERTIES
+        INTERFACE_LINK_LIBRARIES Taint::Taint-shared)
+else()
+    set_target_properties(Taint::Taint PROPERTIES
+        INTERFACE_LINK_LIBRARIES Taint::Taint-static)
+endif()

@@ -395,6 +395,54 @@ if do_install
     pkgconf.generate(libtaint,
       description : 'SPIR-V to WGSL translation library based on tint',
     )
+
+    cmake = import('cmake',
+      required : get_option('install_cmake'),
+      disabler : true)
+
+    prefix = get_option('prefix')
+    cmake_dir = get_option('libdir') / 'cmake' / 'Taint'
+    default_library = get_option('default_library')
+
+    shared_name = ''
+    static_name = ''
+    implib_name = ''
+
+    fs = import('fs')
+
+    if default_library == 'shared'
+        shared_name = fs.name(libtaint.full_path())
+    elif default_library == 'static'
+        static_name = fs.name(libtaint.full_path())
+    else
+        shared_name = fs.name(libtaint.get_shared_lib().full_path())
+        static_name = fs.name(libtaint.get_static_lib().full_path())
+    endif
+
+    if shared_name != '' and host_machine.system() in ['windows', 'cygwin']
+        implib_name = cxx.get_argument_syntax() == 'msvc' ? 'taint.lib' : 'libtaint.dll.a'
+    endif
+
+    cmake.configure_package_config_file(
+        name : 'Taint',
+        input : 'cmake/TaintConfig-meson.cmake.in',
+        install_dir : cmake_dir,
+        configuration : {
+            'LIBDIR' : fs.relative_to(prefix / get_option('libdir'), prefix),
+            'BINDIR' : fs.relative_to(prefix / get_option('bindir'), prefix),
+            'INCLUDEDIR' : fs.relative_to(prefix / get_option('includedir'), prefix),
+            'SHARED_NAME' : shared_name,
+            'IMPLIB_NAME' : implib_name,
+            'STATIC_NAME' : static_name,
+        },
+    )
+
+    cmake.write_basic_package_version_file(
+        name : 'Taint',
+        version : meson.project_version(),
+        compatibility : 'SameMajorVersion',
+        install_dir : cmake_dir,
+    )
 endif
 
 taint_dep = declare_dependency(
