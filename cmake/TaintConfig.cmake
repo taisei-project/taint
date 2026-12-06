@@ -15,7 +15,7 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/TaintStaticTargets.cmake")
 
     enable_language(CXX)
 
-    if(NOT TARGET Taint::Spirv-Tools-opt)
+    if(NOT TARGET Taint::SPIRV-Tools-opt)
         include(CMakeFindDependencyMacro)
         find_dependency(SPIRV-Tools QUIET)
         find_dependency(SPIRV-Tools-opt QUIET)
