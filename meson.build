@@ -356,7 +356,7 @@ libtint = static_library('tint',
 )
 
 tint_dep = declare_dependency(
-    compile_args : tint_args,
+    # NOTE: don't put compile_args here, they get leaked into the static .pc
     link_with : libtint,
     include_directories : include_directories('src'),
     dependencies : spirv_tools_dep,
@@ -376,6 +376,7 @@ endif
 
 libtaint = library('taint',
     'taint.cc',
+    cpp_args : tint_args,
     cpp_shared_args: ['-DTAINT_BUILDING_SHARED'],
     link_args : taint_link_args,
     link_depends : taint_link_depends,
