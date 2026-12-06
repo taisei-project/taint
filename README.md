@@ -36,5 +36,5 @@ stuff in Meson, as nice as that would be. Use it if you need to integrate Taint 
 the `taint.pc` and `FindTaint.cmake` provided by the Meson install don't work for you. In particualr, it's useful if
 your project already links to its own version of `SPIRV-Tools`.
 
-The CMake build has been contributed by @madebr for use in
+The CMake build has been contributed by [@madebr](https://github.com/madebr) for use in
 [SDL_shadercross](https://github.com/libsdl-org/SDL_shadercross).
