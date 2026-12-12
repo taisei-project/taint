@@ -1,0 +1,79 @@
+name: Pull upstream
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      target:
+        required: false
+        type: string
+
+jobs:
+  pull-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # pull-upstream.sh needs history
+          fetch-depth: 0
+
+      - name: Pull upstream Dawn
+        id: pull
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          git config user.name 'Nitori Kawashiro [bot]'
+          git config user.email 'invalid@taisei-project.org'
+
+          base="$(git rev-parse HEAD)"
+          ./pull-upstream.sh "$TARGET" || exit 1
+
+          if [[ "$(git rev-parse HEAD)" == "${base}" ]]; then
+              echo "Already up to date"
+              exit 0
+          fi
+
+          # pull-upstream.sh tags squashes and merges with "dawn-rev:"; extract it
+          dawn_rev() {
+              git log -1 --grep='^dawn-rev: ' --format='%(trailers:key=dawn-rev,separator=,valueonly)' "$1"
+          }
+
+          rev="$(dawn_rev HEAD)"
+          old_rev="$(dawn_rev "${base}")"
+
+          # HEAD commit message should be something like "Pull dawn src/utils/ @ <description>" now
+
+          desc="$(git log -1 --format=%s HEAD | sed -e 's/.*@\s*//')"
+          title="Pull Dawn @ ${desc}"
+          body="$RUNNER_TEMP/pr.md"
+
+          {
+              echo "Automated pull of Dawn @ [\`${desc}\`](https://dawn.googlesource.com/dawn/+/${rev})."
+              echo
+              echo "Upstream changes: [tint](https://dawn.googlesource.com/dawn/+log/${old_rev}..${rev}/src/tint), [utils](https://dawn.googlesource.com/dawn/+log/${old_rev}..${rev}/src/utils)"
+              echo
+              git log --first-parent --format='- %s' "${base}..HEAD"
+          } > "$body"
+
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+          echo "title=${title}" >> "$GITHUB_OUTPUT"
+          echo "body=${body}" >> "$GITHUB_OUTPUT"
+
+      - name: Create pull request
+        if: steps.pull.outputs.rev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ steps.pull.outputs.rev }}
+          TITLE: ${{ steps.pull.outputs.title }}
+          BODY: ${{ steps.pull.outputs.body }}
+        run: |
+          branch="pull-upstream/dawn-${REV:0:12}"
+          git push --force origin "HEAD:refs/heads/$branch"
+
+          if [[ -n "$(gh pr list --head "$branch" --state all --limit 1)" ]]; then
+              echo "PR for $branch already exists"
+              exit 0
+          fi
+
+          gh pr create --base "$GITHUB_REF_NAME" --head "$branch" --title "$TITLE" --body-file "$BODY"
+          gh workflow run ci.yml --ref "$branch"
