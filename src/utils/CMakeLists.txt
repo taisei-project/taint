@@ -31,14 +31,17 @@ set(private_headers
     "force_crash.h"
     "gtest.h"
     "heap_array.h"
+    "json.h"
     "log.h"
     "non_copyable.h"
     "non_movable.h"
     "numeric.h"
     "platform.h"
+    "saturating.h"
     "span.h"
     "typed_integer.h"
     "underlying_type.h"
+    "wrapping.h"
 )
 
 if (WIN32)
@@ -49,6 +52,7 @@ endif()
 
 set(sources
     "assert.cc"
+    "json.cc"
     "log.cc"
     "placeholder.cc"
 )

@@ -28,15 +28,24 @@
 // Tests for warnings. Note this code should ONLY trigger warnings (no other hard errors),
 // otherwise the compiler suppresses the warnings in favor of the errors.
 
-#include <stdint.h>
-
 #include <array>
+#include <cstdint>
 #include <span>
 
 #include "src/utils/heap_array.h"
+#include "src/utils/saturating.h"
 #include "src/utils/span.h"
+#include "src/utils/underlying_type.h"
+#include "src/utils/wrapping.h"
 
 namespace dawn {
+
+// Helper for getting a *runtime* value of the given type.
+template <typename T>
+T value() {
+    volatile UnderlyingType<T> val = 3;
+    return T{val};
+}
 
 // Verify that warnings that are part of -Weverything but not -Wall -Wextra
 // are enabled. This test runs only when `dawn_weverything = true`.
@@ -45,12 +54,19 @@ void TestWeverything() {
     [[maybe_unused]] void* p = 0; // expected-error {{zero as null pointer constant}}
 }
 
-// Verify that warnings suppressions limited to specific file with --warning-suppression-mappings
-// are enabled to other code.
-void TestWarningSuppressionMappings() {
-    // -Wold-style-cast is one such warning.
-    int x = 0;
-    std::ignore = (float)x; // expected-error {{use of old-style cast}}
+// Test some basic C-style integer casts are not allowed.
+// This warning is also disabled in some files with --warning-suppression-mappings so this also
+// verifies that that doesn't disable the warning in other code.
+void TestCStyleCasts() {
+    std::ignore = float{0};
+    std::ignore = static_cast<float>(value<int>());
+    std::ignore = (float)value<int>();  // expected-error {{use of old-style cast}}
+    std::ignore = float(value<int>());  // Does NOT warn, only clang-tidy catches this
+
+    std::ignore = uint32_t{0ULL};
+    std::ignore = static_cast<uint32_t>(value<uint64_t>());
+    std::ignore = (uint32_t)value<uint64_t>();  // expected-error {{use of old-style cast}}
+    std::ignore = uint32_t(value<uint64_t>());  // Does NOT warn, only clang-tidy catches this
 }
 
 // -Wunsafe-buffer-usage: operator[] on T*
@@ -123,13 +139,28 @@ void TestUnsafeBuffersDawnReinterpretSpan() {
         S() {}
         ~S() {}
         S(const S&) {}
-        char i;
+        char i = 0;
     };
-    std::array<std::byte, 4> bytes;
+    std::array<std::byte, 4> bytes{};
     auto s = Span<std::byte>{bytes};
 
     std::ignore = DAWN_UNSAFE_BUFFERS(ReinterpretSpan<S>(s));  // Control case.
     std::ignore = ReinterpretSpan<S>(s);  // expected-error {{introduces unsafe buffer manipulation}}
+}
+
+// -Wshorten-64-to-32 / -Wsign-conversion on Saturating<T> and Wrapping<T> implicit conversions.
+void TestSaturatingAndWrappingNarrowingWarnings() {
+    Saturating<uint32_t> sOk = value<uint32_t>();  // Control case.
+    [[maybe_unused]] Saturating<uint32_t> sNarrow = value<uint64_t>();  // expected-error {{implicit conversion loses integer precision}}
+    std::ignore = sOk + value<uint64_t>();  // expected-error {{implicit conversion loses integer precision}}
+    [[maybe_unused]] Saturating<uint32_t> sSigned = value<int32_t>();  // expected-error {{implicit conversion changes signedness}}
+    std::ignore = sOk + value<int32_t>();  // expected-error {{implicit conversion changes signedness}}
+
+    Wrapping<uint32_t> wOk = value<uint32_t>();  // Control case.
+    [[maybe_unused]] Wrapping<uint32_t> wNarrow = value<uint64_t>();  // expected-error {{implicit conversion loses integer precision}}
+    std::ignore = wOk + value<uint64_t>();  // expected-error {{implicit conversion loses integer precision}}
+    [[maybe_unused]] Wrapping<uint32_t> wSigned = value<int32_t>();  // expected-error {{implicit conversion changes signedness}}
+    std::ignore = wOk + value<int32_t>();  // expected-error {{implicit conversion changes signedness}}
 }
 
 }
