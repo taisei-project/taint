@@ -73,10 +73,12 @@ struct ArgumentBufferInfo {
     struct MemberInfo {
         // [[id()]] annotation (matching MTLArgumentDescriptor.index)
         uint32_t id = 0;
+        // Size of the binding_array (1 if not an array)
+        uint32_t array_size = 1;
         // The type to use for the resource **if** not declared in the shader. Otherwise ignored.
         tint::ResourceType placeholder_type = tint::ResourceType::kEmpty;
 
-        TINT_REFLECT(MemberInfo, id, placeholder_type);
+        TINT_REFLECT(MemberInfo, id, array_size, placeholder_type);
         TINT_REFLECT_HASH_CODE(MemberInfo);
     };
     /// Struct members in order. These come from the BindGroupLayout - they must match it exactly.
@@ -148,6 +150,9 @@ struct Options {
         /// select-based whole vector write operation.
         bool polyfill_bool_vec_dynamic_store = false;
 
+        /// Set to `true` to use the full polyfill for `extractBits()` instead of clamping.
+        bool polyfill_extract_bits = false;
+
         TINT_REFLECT(Workarounds,
                      scalarize_max_min_clamp,
                      disable_module_constant_f16,
@@ -159,7 +164,8 @@ struct Options {
                      replace_workgroup_bool_with_u32,
                      collapse_subgroup_min_max,
                      fix_u32_div_mod,
-                     polyfill_bool_vec_dynamic_store);
+                     polyfill_bool_vec_dynamic_store,
+                     polyfill_extract_bits);
         TINT_REFLECT_HASH_CODE(Workarounds);
 
         bool operator==(const Workarounds&) const = default;
@@ -248,8 +254,8 @@ struct Options {
     /// The optional vertex pulling configuration.
     std::optional<VertexPullingConfig> vertex_pulling_config = {};
 
-    /// Immediate binding point info
-    std::optional<BindingPoint> immediate_binding_point = {};
+    /// Binding index for immediates buffer (a Metal [[buffer(N)]] slot, not a WGSL BindingPoint).
+    std::optional<uint32_t> immediate_binding_point = {};
 
     /// Map of group id to argument buffer information
     std::unordered_map<uint32_t, ArgumentBufferInfo> group_to_argument_buffer_info;
