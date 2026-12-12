@@ -183,6 +183,7 @@ tint_src = files(
     'src/tint/lang/spirv/reader/lower/builtins.cc',
     'src/tint/lang/spirv/reader/lower/decompose_strided_array.cc',
     'src/tint/lang/spirv/reader/lower/decompose_strided_matrix.cc',
+    'src/tint/lang/spirv/reader/lower/hoist_constant_array.cc',
     'src/tint/lang/spirv/reader/lower/lower.cc',
     'src/tint/lang/spirv/reader/lower/shader_io.cc',
     'src/tint/lang/spirv/reader/lower/texture.cc',
