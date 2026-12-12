@@ -610,23 +610,57 @@ TEST_F(MslWriterTest, CanGenerate_DynamicOffsetOnNonBufferType) {
 
     auto* ep = b.ComputeFunction("entry");
     b.Append(ep->Block(), [&] {
-        b.Let("x", var);
+        b.Call<vec2u>(core::BuiltinFn::kTextureDimensions, b.Load(var));
         b.Return(ep);
     });
 
     Options options;
     options.entry_point_name = "entry";
+    options.use_argument_buffers = true;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
 
     ArgumentBufferInfo abi;
     abi.id = 0;
     abi.binding_info_to_offset_index.emplace(0, 0);
+    abi.struct_members.push_back({.id = 0});
     options.group_to_argument_buffer_info.emplace(2, abi);
 
     auto result = Generate(options);
     ASSERT_NE(result, Success);
     EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr("dynamic offset supplied for non-buffer type"));
+}
+
+TEST_F(MslWriterTest, ValidateBindingOptions_ArgumentBufferInfoWithoutArgumentBuffers) {
+    Options options;
+    options.entry_point_name = "entry";
+    options.use_argument_buffers = false;
+    options.group_to_argument_buffer_info.emplace(0, ArgumentBufferInfo{});
+
+    auto* ep = b.ComputeFunction("entry");
+    b.Append(ep->Block(), [&] { b.Return(ep); });
+
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
                 testing::HasSubstr(
-                    "dynamic offset supplied for a non-buffer type inside an argument buffer"));
+                    "group_to_argument_buffer_info provided when use_argument_buffers is false"));
+}
+
+TEST_F(MslWriterTest, ValidateBindingOptions_DynamicOffsetsOffsetWithoutArgumentBuffers) {
+    Options options;
+    options.entry_point_name = "entry";
+    options.use_argument_buffers = false;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
+
+    auto* ep = b.ComputeFunction("entry");
+    b.Append(ep->Block(), [&] { b.Return(ep); });
+
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr("argument_buffers_dynamic_offsets_immediate_data_offset "
+                                   "provided when use_argument_buffers is false"));
 }
 
 TEST_F(MslWriterTest, AtomicStoreMax_Supported) {
@@ -898,6 +932,281 @@ kernel void v(const constant tint_immediate_data_struct* tint_immediate_data [[b
   uint const result = ((lhs + (*tint_module_vars.tint_immediate_data).tint_non_constant_zero) % 3u);
 }
 )");
+}
+
+TEST_F(MslWriterTest, AccessArray_ConstantOOBIndex_NoRobustness) {
+    auto* func = b.ComputeFunction("main");
+    b.Append(func->Block(), [&] {
+        auto* arr = b.Var("arr", b.Zero<array<f32, 3>>());
+        auto* oob = b.Append(mod.CreateInstruction<core::ir::CoreBuiltinCall>(
+            b.InstructionResult(ty.u32()), core::BuiltinFn::kClamp,
+            Vector{b.Value(99_u), b.Value(99_u), b.Value(99_u)}));
+        b.Let("x", b.Load(b.Access(ty.ptr<function, f32>(), arr, oob->Result())));
+        b.Return(func);
+    });
+
+    Options options;
+    options.entry_point_name = "main";
+    options.disable_robustness = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure();
+    EXPECT_THAT(output_.msl, testing::HasSubstr("arr[2u]"));
+}
+
+TEST_F(MslWriterTest, AccessArray_ConstantNegativeIndex_NoRobustness) {
+    auto* func = b.ComputeFunction("main");
+    b.Append(func->Block(), [&] {
+        auto* arr = b.Var("arr", b.Zero<array<f32, 3>>());
+        auto* neg = b.Append(mod.CreateInstruction<core::ir::CoreBuiltinCall>(
+            b.InstructionResult(ty.i32()), core::BuiltinFn::kClamp,
+            Vector{b.Value(-1_i), b.Value(-1_i), b.Value(-1_i)}));
+        b.Let("x", b.Load(b.Access(ty.ptr<function, f32>(), arr, neg->Result())));
+        b.Return(func);
+    });
+
+    Options options;
+    options.entry_point_name = "main";
+    options.disable_robustness = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure();
+    EXPECT_THAT(output_.msl, testing::HasSubstr("arr[2u]"));
+}
+
+TEST_F(MslWriterTest, AccessArray_BufferLengthOOBIndex_NoRobustness) {
+    mod.properties.Add(core::ir::Property::kAllowBufferTypes);
+    auto* buf = b.Var("buf", ty.ptr(workgroup, ty.buffer(64)));
+    mod.root_block->Append(buf);
+
+    auto* func = b.ComputeFunction("main");
+    b.Append(func->Block(), [&] {
+        auto* arr = b.Var("arr", b.Zero<array<f32, 3>>());
+        auto* oob = b.Call(ty.u32(), core::BuiltinFn::kBufferLength, buf);
+        b.Let("x", b.Load(b.Access(ty.ptr<function, f32>(), arr, oob)));
+        b.Return(func);
+    });
+
+    Options options;
+    options.entry_point_name = "main";
+    options.disable_robustness = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure();
+    EXPECT_THAT(output_.msl, testing::HasSubstr("arr[2u]"));
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate) {
+    auto* var = b.Var("a", ty.ptr<storage, i32, core::Access::kReadWrite>());
+    var->SetBindingPoint(1, 2);
+    mod.root_block->Append(var);
+
+    auto* foo = b.ComputeFunction("entry");
+    b.Append(foo->Block(), [&] {
+        b.Store(var, b.Add(b.Load(var), 1_i));
+        b.Return(foo);
+    });
+
+    Options options;
+    options.use_argument_buffers = true;
+    options.immediate_binding_point = 30;
+    options.non_constant_zero_offset = 0;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
+    options.group_to_argument_buffer_info.emplace(1, ArgumentBufferInfo{
+                                                         .id = 26,
+                                                         .binding_info_to_offset_index = {{2, 1}},
+                                                         .struct_members = {{.id = 2}},
+                                                     });
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_EQ(output_.msl, R"(#include <metal_stdlib>
+using namespace metal;
+
+struct tint_arg_buffer_struct_1 {
+  device int* a [[id(2)]];
+};
+
+struct tint_immediate_data_struct {
+  /* 0x0000 */ uint tint_non_constant_zero;
+  /* 0x0004 */ array<uint, 2> tint_dynamic_offsets;
+};
+
+struct tint_module_vars_struct {
+  const constant tint_immediate_data_struct* tint_immediate_data;
+};
+
+[[max_total_threads_per_threadgroup(1)]]
+kernel void entry(const constant tint_arg_buffer_struct_1* tint_arg_buffer_1 [[buffer(26)]], const constant tint_immediate_data_struct* tint_immediate_data [[buffer(30)]]) {
+  tint_module_vars_struct const tint_module_vars = tint_module_vars_struct{.tint_immediate_data=tint_immediate_data};
+  tint_arg_buffer_struct_1 const v = (*tint_arg_buffer_1);
+  (*reinterpret_cast<device int*>(reinterpret_cast<device char*>(v.a) + (*tint_module_vars.tint_immediate_data).tint_dynamic_offsets[1u])) = as_type<int>((as_type<uint>((*reinterpret_cast<device int*>(reinterpret_cast<device char*>(v.a) + (*tint_module_vars.tint_immediate_data).tint_dynamic_offsets[1u]))) + 1u));
+}
+)");
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate_MissingOffset) {
+    auto* entry = b.ComputeFunction("entry");
+    b.Append(entry->Block(), [&] { b.Return(entry); });
+
+    Options options;
+    options.use_argument_buffers = true;
+    options.group_to_argument_buffer_info.emplace(
+        1, ArgumentBufferInfo{
+               .id = 26,
+               .binding_info_to_offset_index = {{0, 0}},
+               .struct_members = {{.id = 0, .placeholder_type = ResourceType::kUniformBuffer}},
+           });
+
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason,
+              "dynamic offsets in argument buffers require a dynamic offsets offset");
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate_ExceedsImmediateBlockSize) {
+    auto* entry = b.ComputeFunction("entry");
+    b.Append(entry->Block(), [&] { b.Return(entry); });
+
+    Options options;
+    options.use_argument_buffers = true;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
+    options.group_to_argument_buffer_info.emplace(
+        1, ArgumentBufferInfo{
+               .id = 26,
+               .binding_info_to_offset_index = {{0, 0x3FF}},
+               .struct_members = {{.id = 0, .placeholder_type = ResourceType::kUniformBuffer}},
+           });
+
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason,
+              "immediate 'tint_dynamic_offsets' exceeds maximum immediate block size");
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate_OffsetIndexTooLarge) {
+    auto* entry = b.ComputeFunction("entry");
+    b.Append(entry->Block(), [&] { b.Return(entry); });
+
+    Options options;
+    options.use_argument_buffers = true;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
+    options.group_to_argument_buffer_info.emplace(
+        1, ArgumentBufferInfo{
+               .id = 26,
+               .binding_info_to_offset_index = {{0, 0x400}},
+               .struct_members = {{.id = 0, .placeholder_type = ResourceType::kUniformBuffer}},
+           });
+
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason, "dynamic offset index (1024) too large");
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate_OffsetIndexArrayByteSizeOverflow) {
+    auto* entry = b.ComputeFunction("entry");
+    b.Append(entry->Block(), [&] { b.Return(entry); });
+
+    Options options;
+    options.use_argument_buffers = true;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
+    options.group_to_argument_buffer_info.emplace(
+        1, ArgumentBufferInfo{
+               .id = 26,
+               .binding_info_to_offset_index = {{0, 0x3FFFFFFF}},
+               .struct_members = {{.id = 0, .placeholder_type = ResourceType::kUniformBuffer}},
+           });
+
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason, "dynamic offset index (1073741823) too large");
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate_MixedWithNonBufferAtBindingZero) {
+    auto* tex = b.Var(
+        "tex", ty.ptr<handle>(ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32())));
+    tex->SetBindingPoint(0, 0);
+    mod.root_block->Append(tex);
+
+    auto* dyn_ub = b.Var("dyn_ub", ty.ptr<uniform, vec4u>());
+    dyn_ub->SetBindingPoint(0, 1);
+    mod.root_block->Append(dyn_ub);
+
+    auto* ep = b.ComputeFunction("entry");
+    b.Append(ep->Block(), [&] {
+        b.Call<vec2u>(core::BuiltinFn::kTextureDimensions, b.Load(tex));
+        b.Let("u", b.Load(dyn_ub));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.entry_point_name = "entry";
+    options.use_argument_buffers = true;
+    options.immediate_binding_point = 30;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 4;
+    // WGSL @binding(0) is a texture remapped to [[id(2)]], while WGSL @binding(1) is a dynamic
+    // uniform buffer remapped to [[id(0)]] (the way Dawn would sort BindingIndex values).
+    options.bindings.uniform.emplace(BindingPoint{0, 1}, BindingPoint{0, 0});
+    options.bindings.texture.emplace(BindingPoint{0, 0}, BindingPoint{0, 2});
+    options.group_to_argument_buffer_info.emplace(
+        0, ArgumentBufferInfo{
+               .id = 25,
+               // This applies after remapping, so this refers to the uniform buffer, not the
+               // texture. Otherwise validation would fail or something would generate wrong.
+               .binding_info_to_offset_index = {{0, 0}},
+               .struct_members = {{.id = 0}, {.id = 2}},
+           });
+
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_THAT(output_.msl, testing::HasSubstr("reinterpret_cast<const constant uint4*>("
+                                                "reinterpret_cast<const constant char*>("));
+}
+
+TEST_F(MslWriterTest, DynamicOffsetsFromImmediate_MultiGroupUniformAndReadOnlyStorageWithUserImm) {
+    auto* user_imm = b.Var("user_imm", ty.ptr<immediate, vec4u>());
+    mod.root_block->Append(user_imm);
+
+    auto* ub = b.Var("ub", ty.ptr<uniform, vec4u>());
+    ub->SetBindingPoint(0, 0);
+    mod.root_block->Append(ub);
+
+    auto* ro_sb = b.Var("ro_sb", ty.ptr<storage, vec4u, core::Access::kRead>());
+    ro_sb->SetBindingPoint(1, 0);
+    mod.root_block->Append(ro_sb);
+
+    auto* out_sb = b.Var("out_sb", ty.ptr<storage, vec4u, core::Access::kReadWrite>());
+    out_sb->SetBindingPoint(1, 1);
+    mod.root_block->Append(out_sb);
+
+    auto* ep = b.ComputeFunction("entry");
+    b.Append(ep->Block(), [&] {
+        auto* ld_imm = b.Load(user_imm);
+        auto* ld_ub = b.Load(ub);
+        auto* ld_ro = b.Load(ro_sb);
+        auto* sum = b.Add(b.Add(ld_imm, ld_ub), ld_ro);
+        b.Store(out_sb, sum);
+        b.Return(ep);
+    });
+
+    Options options;
+    options.entry_point_name = "entry";
+    options.use_argument_buffers = true;
+    options.immediate_binding_point = 30;
+    options.non_constant_zero_offset = 16;
+    options.argument_buffers_dynamic_offsets_immediate_data_offset = 20;
+    options.group_to_argument_buffer_info.emplace(0, ArgumentBufferInfo{
+                                                         .id = 25,
+                                                         .binding_info_to_offset_index = {{0, 0}},
+                                                         .struct_members = {{.id = 0}},
+                                                     });
+    options.group_to_argument_buffer_info.emplace(1, ArgumentBufferInfo{
+                                                         .id = 26,
+                                                         .binding_info_to_offset_index = {{0, 1}},
+                                                         .struct_members = {{.id = 0}, {.id = 1}},
+                                                     });
+
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_THAT(output_.msl, testing::HasSubstr("uint4 user_immediate_data;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("tint_dynamic_offsets[0u]"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("tint_dynamic_offsets[1u]"));
 }
 
 }  // namespace

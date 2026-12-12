@@ -41,6 +41,7 @@
 #include "src/tint/lang/core/ir/transform/conversion_polyfill.h"
 #include "src/tint/lang/core/ir/transform/demote_to_helper.h"
 #include "src/tint/lang/core/ir/transform/multiplanar_external_texture.h"
+#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
 #include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h"
 #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
 #include "src/tint/lang/core/ir/transform/preserve_padding.h"
@@ -137,6 +138,31 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
         TINT_CHECK_RESULT(immediate_data_config.AddInternalImmediateData(
             core::InternalImmediate::kFragDepthMax, options.depth_range_offsets.value().max,
             module.symbols.New("tint_frag_depth_max"), module.Types().f32()));
+    }
+    if (options.use_argument_buffers) {
+        constexpr uint32_t kMaxDynamicOffsetCount =
+            core::ir::transform::kMaxImmediateBlockSize / sizeof(uint32_t);
+        uint32_t offsets_array_size = 0;
+        for (const auto& [_group, info] : options.group_to_argument_buffer_info) {
+            for (const auto& [_id, offset_index] : info.binding_info_to_offset_index) {
+                if (offset_index >= kMaxDynamicOffsetCount) {
+                    return Failure("dynamic offset index (" + std::to_string(offset_index) +
+                                   ") too large");
+                }
+                offsets_array_size = std::max(offsets_array_size, offset_index + 1);
+            }
+        }
+        if (offsets_array_size > 0) {
+            if (!options.argument_buffers_dynamic_offsets_immediate_data_offset.has_value()) {
+                return Failure(
+                    "dynamic offsets in argument buffers require a dynamic offsets offset");
+            }
+            TINT_CHECK_RESULT(immediate_data_config.AddInternalImmediateData(
+                core::InternalImmediate::kMSLArgumentBuffersDynamicOffsets,
+                options.argument_buffers_dynamic_offsets_immediate_data_offset.value(),
+                module.symbols.New("tint_dynamic_offsets"),
+                module.Types().array(module.Types().u32(), offsets_array_size)));
+        }
     }
     TINT_CHECK_RESULT(immediate_data_config.AddInternalImmediateData(
         core::InternalImmediate::kNonConstantZero, options.non_constant_zero_offset,
@@ -239,6 +265,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
     // ArgumentBuffers must come before ChangeImmediateToUniform and ModuleScopeVars
     if (options.use_argument_buffers) {
         raise::ArgumentBuffersConfig cfg{
+            .immediate_data_layout = immediate_data_layout,
             .group_to_argument_buffer_info = std::move(options.group_to_argument_buffer_info),
         };
 
@@ -252,6 +279,10 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
                 }
                 cfg.skip_bindings.insert(bp);
             }
+        }
+        if (options.resource_table) {
+            cfg.skip_bindings.insert(options.resource_table->resource_table_binding);
+            cfg.skip_bindings.insert(options.resource_table->storage_buffer_binding);
         }
         TINT_CHECK_RESULT(raise::ArgumentBuffers(module, cfg));
     }
@@ -303,6 +334,10 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
     TINT_CHECK_RESULT(raise::ModuleConstant(module, module_const_config));
 
     TINT_CHECK_RESULT(raise::SwitchReturn(module));
+
+    if (options.workarounds.polyfill_bool_vec_dynamic_load) {
+        TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicLoads(module));
+    }
 
     if (options.workarounds.polyfill_bool_vec_dynamic_store) {
         TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicStores(module));

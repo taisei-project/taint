@@ -64,10 +64,7 @@ struct ArgumentBufferInfo {
     /// The buffer ID to use for this argument buffer
     uint32_t id = 0;
 
-    /// The buffer ID to use for the dynamic buffer if needed
-    std::optional<uint32_t> dynamic_buffer_id{};
-
-    /// Dynamic offsets map. The map is BindingIndex -> dynamic offsets array index
+    /// For each BindingIndex ([[id(N)]]) with a dynamic offset, the index in tint_dynamic_offsets.
     std::unordered_map<uint32_t, uint32_t> binding_info_to_offset_index{};
 
     struct MemberInfo {
@@ -80,15 +77,13 @@ struct ArgumentBufferInfo {
 
         TINT_REFLECT(MemberInfo, id, array_size, placeholder_type);
         TINT_REFLECT_HASH_CODE(MemberInfo);
+
+        bool operator==(const MemberInfo&) const = default;
     };
     /// Struct members in order. These come from the BindGroupLayout - they must match it exactly.
-    std::vector<MemberInfo> struct_members;
+    std::vector<MemberInfo> struct_members{};
 
-    TINT_REFLECT(ArgumentBufferInfo,
-                 id,
-                 dynamic_buffer_id,
-                 binding_info_to_offset_index,
-                 struct_members);
+    TINT_REFLECT(ArgumentBufferInfo, id, binding_info_to_offset_index, struct_members);
     TINT_REFLECT_HASH_CODE(ArgumentBufferInfo);
 
     bool operator==(const ArgumentBufferInfo&) const = default;
@@ -146,6 +141,10 @@ struct Options {
         /// Set to `true` to work around a driver bug with u32 divide and modulo operations.
         bool fix_u32_div_mod = false;
 
+        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
+        /// element extractions and a branchless scalar select chain.
+        bool polyfill_bool_vec_dynamic_load = false;
+
         /// Set to `true` to polyfill dynamic component stores on boolean vectors with a branchless
         /// select-based whole vector write operation.
         bool polyfill_bool_vec_dynamic_store = false;
@@ -164,6 +163,7 @@ struct Options {
                      replace_workgroup_bool_with_u32,
                      collapse_subgroup_min_max,
                      fix_u32_div_mod,
+                     polyfill_bool_vec_dynamic_load,
                      polyfill_bool_vec_dynamic_store,
                      polyfill_extract_bits);
         TINT_REFLECT_HASH_CODE(Workarounds);
@@ -263,6 +263,9 @@ struct Options {
     /// Offsets of the minDepth and maxDepth push constants.
     std::optional<RangeOffsets> depth_range_offsets = std::nullopt;
 
+    /// Byte offset of the dynamic buffer offsets array in immediate data.
+    std::optional<uint32_t> argument_buffers_dynamic_offsets_immediate_data_offset = std::nullopt;
+
     /// Offset of the non-constant zero immediate.
     uint32_t non_constant_zero_offset = 0;
 
@@ -295,6 +298,7 @@ struct Options {
                  immediate_binding_point,
                  group_to_argument_buffer_info,
                  depth_range_offsets,
+                 argument_buffers_dynamic_offsets_immediate_data_offset,
                  non_constant_zero_offset,
                  bindings,
                  resource_table,

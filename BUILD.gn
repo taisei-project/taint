@@ -159,10 +159,16 @@ config("tint_public_config") {
     defines += [ "TINT_ENABLE_IR_DUMPING=0" ]
   }
 
-  if (tint_enable_ir_validation_asserts || use_libfuzzer) {
+  if (tint_enable_ir_validation_asserts || use_fuzzing_engine) {
     defines += [ "TINT_ENABLE_IR_VALIDATION_ASSERTS=1" ]
   } else {
     defines += [ "TINT_ENABLE_IR_VALIDATION_ASSERTS=0" ]
+  }
+
+  if (use_libfuzzer) {
+    defines += [ "TINT_FUZZER_USE_LIBFUZZER=1" ]
+  } else {
+    defines += [ "TINT_FUZZER_USE_LIBFUZZER=0" ]
   }
 
   include_dirs = [
@@ -251,12 +257,67 @@ if (tint_build_benchmarks) {
   }
 }
 
+if (tint_build_fuzzers &&
+    (tint_build_fuzztest || (use_centipede && !build_with_chromium))) {
+  config("tint_fuzztest_config") {
+    configs = [ "//build/config/compiler:no_exit_time_destructors" ]
+    if (is_clang) {
+      cflags = [ "-Wno-global-constructors" ]
+    }
+  }
+}
+
+if (tint_build_fuzzers && use_centipede && !build_with_chromium) {
+  source_set("centipede_main") {
+    testonly = true
+    sources = [ "${tint_src_dir}/cmd/fuzz/common/centipede_main.cc" ]
+    deps = [
+      ":gmock_and_gtest",
+      "${dawn_root}/src/utils",
+      "${tint_src_dir}/utils/command",
+      "${tint_src_dir}/utils/macros",
+      "//third_party/abseil-cpp:absl_full",
+      "//third_party/fuzztest",
+      "//third_party/fuzztest:init_fuzztest",
+    ]
+    configs += [
+      ":tint_common_config",
+      ":tint_fuzztest_config",
+    ]
+  }
+}
+
+if (tint_build_fuzzers && tint_build_fuzztest) {
+  group("fuzztest") {
+    testonly = true
+    public_deps = [
+      "//third_party/fuzztest",
+      "//third_party/fuzztest:init_fuzztest",
+    ]
+    public_configs = [ ":tint_fuzztest_config" ]
+  }
+
+  source_set("tint_wgsl_fuzzer_grammar") {
+    testonly = true
+    public = [ "//testing/libfuzzer/fuzzers/tint_wgsl_fuzzer_grammar.h" ]
+    public_deps = [ ":fuzztest" ]
+  }
+}
+
 source_set("winsock") {
   libs = [ "ws2_32.lib" ]
 }
 
 config("dxc-include-config") {
   include_dirs = [ "${dawn_dxc_dir}/include" ]
+  if (!is_win) {
+    # WinAdapter.h needs include for wsl/winadapter.h and include/wsl/stubs
+    # for rpcndr.h. Tint does not need the Direct3D headers in include/directx.
+    include_dirs += [
+      "$dawn_dxheaders_dir/include",
+      "$dawn_dxheaders_dir/include/wsl/stubs",
+    ]
+  }
 }
 
 source_set("dxc-include") {
@@ -304,12 +365,24 @@ group("fuzzers") {
       if (tint_build_mesa && tint_build_fuzzer_vulkan_support) {
         data_deps += [ "${tint_src_dir}/cmd/fuzz/wgsl_mesa" ]
       }
+      if (tint_build_fuzztest) {
+        data_deps += [ "${tint_src_dir}/cmd/fuzz/wgsl_fuzztest" ]
+        if (tint_build_mesa && tint_build_fuzzer_vulkan_support) {
+          data_deps += [ "${tint_src_dir}/cmd/fuzz/wgsl_mesa_fuzztest" ]
+        }
+      }
     }
     if (tint_build_ir_binary) {
       data_deps += [ "${tint_src_dir}/cmd/fuzz/ir" ]
       if (tint_build_mesa && tint_build_fuzzer_vulkan_support &&
           tint_build_wgsl_reader) {
         data_deps += [ "${tint_src_dir}/cmd/fuzz/ir_mesa" ]
+      }
+      if (tint_build_fuzztest && tint_build_wgsl_reader) {
+        data_deps += [ "${tint_src_dir}/cmd/fuzz/ir_fuzztest" ]
+        if (tint_build_mesa && tint_build_fuzzer_vulkan_support) {
+          data_deps += [ "${tint_src_dir}/cmd/fuzz/ir_mesa_fuzztest" ]
+        }
       }
     }
   }

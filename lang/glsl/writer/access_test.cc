@@ -1062,6 +1062,37 @@ void main() {
 )");
 }
 
+TEST_F(GlslWriterTest, AccessImmediateVec2F16_DynamicIndex) {
+    auto* var = b.Var<immediate, vec2<f16>, core::Access::kRead>("v");
+
+    b.ir.root_block->Append(var);
+    auto* func = b.Function("main", ty.void_(), core::ir::Function::PipelineStage::kFragment);
+    b.Append(func->Block(), [&] {
+        auto* idx = b.Var("idx", 1_u);
+        b.Let("a", b.LoadVectorElement(var, b.Load(idx)));
+        b.Return(func);
+    });
+
+    Options options;
+    options.minimum_immediate_size = 4u;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_EQ(output_.glsl, GlslHeader() + R"(#extension GL_AMD_gpu_shader_half_float: require
+precision highp float;
+precision highp int;
+
+layout(location = 0) uniform uint tint_immediates[1];
+f16vec2 tint_bitcast_to_16bit(uint src) {
+  return unpackFloat2x16(src);
+}
+void main() {
+  uint idx = 1u;
+  uint v_1 = (min(idx, 1u) * 2u);
+  float16_t a = tint_bitcast_to_16bit(tint_immediates[(v_1 / 4u)])[mix(1u, 0u, ((v_1 % 4u) == 0u))];
+}
+)");
+}
+
 TEST_F(GlslWriterTest, AccessUniformVector) {
     auto* var = b.Var<uniform, vec4<f32>, core::Access::kRead>("v");
     var->SetBindingPoint(0, 0);
@@ -2606,6 +2637,107 @@ void main() {
   uint v = min(uint(int((uint(f()) + 1u))), 3u);
   int y = g();
   int x = arr[v];
+}
+)");
+}
+
+TEST_F(GlslWriterTest, AccessArray_ConstantOOBIndex_NoRobustness) {
+    auto* func = b.ComputeFunction("main");
+    b.Append(func->Block(), [&] {
+        auto* v = b.Var("v", b.Zero<array<f32, 3>>());
+        auto* oob = b.Append(mod.CreateInstruction<core::ir::CoreBuiltinCall>(
+            b.InstructionResult(ty.u32()), core::BuiltinFn::kClamp,
+            Vector{b.Value(99_u), b.Value(99_u), b.Value(99_u)}));
+        b.Let("x", b.Load(b.Access(ty.ptr<function, f32>(), v, oob->Result())));
+        b.Return(func);
+    });
+
+    Options options;
+    options.disable_robustness = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_EQ(output_.glsl, GlslHeader() + R"(
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+void main() {
+  float v[3] = float[3](0.0f, 0.0f, 0.0f);
+  float x = v[2u];
+}
+)");
+}
+
+TEST_F(GlslWriterTest, AccessArray_ConstantNegativeIndex_NoRobustness) {
+    auto* func = b.ComputeFunction("main");
+    b.Append(func->Block(), [&] {
+        auto* v = b.Var("v", b.Zero<array<f32, 3>>());
+        auto* neg = b.Append(mod.CreateInstruction<core::ir::CoreBuiltinCall>(
+            b.InstructionResult(ty.i32()), core::BuiltinFn::kClamp,
+            Vector{b.Value(-1_i), b.Value(-1_i), b.Value(-1_i)}));
+        b.Let("x", b.Load(b.Access(ty.ptr<function, f32>(), v, neg->Result())));
+        b.Return(func);
+    });
+
+    Options options;
+    options.disable_robustness = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_EQ(output_.glsl, GlslHeader() + R"(
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+void main() {
+  float v[3] = float[3](0.0f, 0.0f, 0.0f);
+  float x = v[2u];
+}
+)");
+}
+
+TEST_F(GlslWriterTest, AccessRuntimeArray_ConstantNegativeIndex_NoRobustness) {
+    auto* SB =
+        ty.Struct(mod.symbols.New("SB"), {
+                                             {mod.symbols.New("a"), ty.runtime_array(ty.f32())},
+                                         });
+    auto* var = b.Var("sb", storage, SB, core::Access::kReadWrite);
+    var->SetBindingPoint(0, 0);
+    b.ir.root_block->Append(var);
+
+    auto* func = b.ComputeFunction("main");
+    b.Append(func->Block(), [&] {
+        auto* neg = b.Append(mod.CreateInstruction<core::ir::CoreBuiltinCall>(
+            b.InstructionResult(ty.i32()), core::BuiltinFn::kClamp,
+            Vector{b.Value(-1_i), b.Value(-1_i), b.Value(-1_i)}));
+        b.Let("x", b.Load(b.Access(ty.ptr<storage, f32, read_write>(), var, 0_u, neg->Result())));
+        b.Return(func);
+    });
+
+    Options options;
+    options.disable_robustness = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_THAT(output_.glsl, testing::HasSubstr("sb.a[0u]"));
+}
+
+TEST_F(GlslWriterTest, AccessVector_DynamicIndex_Bool_Polyfill) {
+    auto* vec = b.FunctionParam("vec", ty.vec2<bool>());
+    auto* idx = b.FunctionParam("idx", ty.u32());
+    auto* func = b.Function("foo", ty.bool_());
+    func->SetParams({vec, idx});
+    b.Append(func->Block(), [&] { b.Return(func, b.Access(ty.bool_(), vec, idx)); });
+
+    auto* eb = b.ComputeFunction("main");
+    b.Append(eb->Block(), [&] {
+        b.Call(func, b.Zero(ty.vec2<bool>()), 0_u);
+        b.Return(eb);
+    });
+
+    Options options;
+    options.workarounds.polyfill_bool_vec_dynamic_load = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_EQ(output_.glsl, GlslHeader() + R"(
+bool foo(bvec2 vec, uint idx) {
+  return mix(vec.x, vec.y, (min(idx, 1u) == 1u));
+}
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+void main() {
+  foo(bvec2(false), 0u);
 }
 )");
 }

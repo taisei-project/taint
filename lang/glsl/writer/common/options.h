@@ -153,8 +153,38 @@ struct Options {
         /// `unpack4x8snorm` and `unpack4x8unorm` (crbug.com/379551588).
         bool polyfill_pack_unpack_4x8_norm = false;
 
+        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
+        /// element extractions and a branchless scalar select chain.
+        bool polyfill_bool_vec_dynamic_load = false;
+
+        /// Set to `true` to reject storage buffers whose estimated serialized member key length
+        /// exceeds 31 bytes to work around buffer truncation and stack buffer overflow bugs in the
+        /// PowerVR GLSL compiler (crbug.com/588864303).
+        bool limit_storage_buffer_key_length = false;
+
+        /// Set to `true` to polyfill `pow(x, y)` with `exp2(y * log2(x))`.
+        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+        bool polyfill_pow = false;
+
+        /// Set to `true` to guard dynamic control-flow conditions (`If`, `BreakIf`, `Switch`)
+        /// with a non-constant zero immediate. Works around shader compiler bugs in Mali, PowerVR,
+        /// and Qualcomm drivers.
+        bool guard_control_flow_conditions = false;
+
+        /// Set to `true` to insert a never-taken early return at the start of entry points when
+        /// the module declares a large function- or private-scope array. Works around a shader
+        /// compiler bug in Qualcomm's proprietary Adreno driver.
+        bool split_entry_block_for_large_arrays = false;
+
         /// Reflect the fields of this class so that it can be used by tint::ForeachField()
-        TINT_REFLECT(Workarounds, hoist_constant_array_initializers, polyfill_pack_unpack_4x8_norm);
+        TINT_REFLECT(Workarounds,
+                     hoist_constant_array_initializers,
+                     polyfill_pack_unpack_4x8_norm,
+                     polyfill_bool_vec_dynamic_load,
+                     limit_storage_buffer_key_length,
+                     polyfill_pow,
+                     guard_control_flow_conditions,
+                     split_entry_block_for_large_arrays);
         TINT_REFLECT_HASH_CODE(Workarounds);
 
         bool operator==(const Workarounds&) const = default;
@@ -212,6 +242,9 @@ struct Options {
     /// Offsets of the minDepth and maxDepth immediate data.
     std::optional<RangeOffsets> depth_range_offsets;
 
+    /// Offset of the non-constant zero immediate data.
+    std::optional<uint32_t> non_constant_zero_offset;
+
     /// Vertex inputs to perform BGRA swizzle on.
     std::unordered_set<uint32_t> bgra_swizzle_locations;
 
@@ -253,6 +286,7 @@ struct Options {
                  first_vertex_offset,
                  first_instance_offset,
                  depth_range_offsets,
+                 non_constant_zero_offset,
                  bgra_swizzle_locations,
                  texture_builtins_from_uniform,
                  array_length_from_immediate,

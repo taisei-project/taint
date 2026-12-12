@@ -82,8 +82,6 @@ struct BuiltinPolyfillConfig {
     bool count_trailing_zeros = false;
     /// Should `degrees()` be polyfilled?
     bool degrees = false;
-    /// Should `distance()` be polyfilled for scalar f32 and f16?
-    bool distance_scalar_float = false;
     /// How should `extractBits()` be polyfilled?
     BuiltinPolyfillLevel extract_bits = BuiltinPolyfillLevel::kNone;
     /// Should `firstLeadingBit()` be polyfilled?
@@ -94,8 +92,6 @@ struct BuiltinPolyfillConfig {
     bool fwidth_fine = false;
     /// How should `insertBits()` be polyfilled?
     BuiltinPolyfillLevel insert_bits = BuiltinPolyfillLevel::kNone;
-    /// Should `length()` be polyfilled for scalar f32 and f16?
-    bool length_scalar_float = false;
     /// Should `radians()` be polyfilled?
     bool radians = false;
     /// Should `reflect()` be polyfilled for vec2<f32>?
@@ -118,6 +114,8 @@ struct BuiltinPolyfillConfig {
     bool subgroup_broadcast_f16 = false;
     /// Should 'saturate(f16)' be polyfilled with min and max.
     bool saturate_as_min_max = false;
+    /// Should `pow()` be polyfilled?
+    bool pow = false;
 
     /// Reflection for this class
     TINT_REFLECT(BuiltinPolyfillConfig,
@@ -127,13 +125,11 @@ struct BuiltinPolyfillConfig {
                  count_leading_zeros,
                  count_trailing_zeros,
                  degrees,
-                 distance_scalar_float,
                  extract_bits,
                  first_leading_bit,
                  first_trailing_bit,
                  fwidth_fine,
                  insert_bits,
-                 length_scalar_float,
                  radians,
                  reflect_vec2_f32,
                  saturate,
@@ -143,7 +139,8 @@ struct BuiltinPolyfillConfig {
                  pack_4xu8_clamp,
                  pack_unpack_4x8_norm,
                  subgroup_broadcast_f16,
-                 saturate_as_min_max);
+                 saturate_as_min_max,
+                 pow);
 };
 
 /// BuiltinPolyfill is a transform that replaces calls to builtin functions and uses of other core

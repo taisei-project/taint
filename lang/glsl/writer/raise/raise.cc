@@ -40,7 +40,9 @@
 #include "src/tint/lang/core/ir/transform/decompose_access.h"
 #include "src/tint/lang/core/ir/transform/demote_to_helper.h"
 #include "src/tint/lang/core/ir/transform/direct_variable_access.h"
+#include "src/tint/lang/core/ir/transform/guard_control_flow_conditions.h"
 #include "src/tint/lang/core/ir/transform/multiplanar_external_texture.h"
+#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
 #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
 #include "src/tint/lang/core/ir/transform/preserve_padding.h"
 #include "src/tint/lang/core/ir/transform/prevent_infinite_loops.h"
@@ -53,6 +55,7 @@
 #include "src/tint/lang/core/ir/transform/robustness.h"
 #include "src/tint/lang/core/ir/transform/signed_integer_polyfill.h"
 #include "src/tint/lang/core/ir/transform/single_entry_point.h"
+#include "src/tint/lang/core/ir/transform/split_entry_block_for_large_arrays.h"
 #include "src/tint/lang/core/ir/transform/substitute_overrides.h"
 #include "src/tint/lang/core/ir/transform/value_to_let.h"
 #include "src/tint/lang/core/ir/transform/vectorize_scalar_matrix_constructors.h"
@@ -126,8 +129,29 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
             core::InternalImmediate::kFragDepthMax, options.depth_range_offsets.value().max,
             module.symbols.New("tint_frag_depth_max"), module.Types().f32()));
     }
+    if (options.workarounds.guard_control_flow_conditions ||
+        options.workarounds.split_entry_block_for_large_arrays) {
+        if (!options.non_constant_zero_offset.has_value()) {
+            return Failure(options.workarounds.guard_control_flow_conditions
+                               ? "guard_control_flow_conditions requires non_constant_zero_offset"
+                               : "split_entry_block_for_large_arrays requires "
+                                 "non_constant_zero_offset");
+        }
+        TINT_CHECK_RESULT(immediate_data_config.AddInternalImmediateData(
+            core::InternalImmediate::kNonConstantZero, options.non_constant_zero_offset.value(),
+            module.symbols.New("tint_non_constant_zero"), module.Types().u32()));
+    }
     TINT_CHECK_RESULT_UNWRAP(immediate_data_layout, core::ir::transform::PrepareImmediateData(
                                                         module, immediate_data_config));
+
+    // GuardControlFlowConditions runs right after PrepareImmediateData so it guards user control
+    // flow without guarding synthetic fixed-count loops introduced by later transforms such as
+    // ZeroInitWorkgroupMemory, PreservePadding, and DecomposeAccess (which should remain
+    // unrollable).
+    if (options.workarounds.guard_control_flow_conditions) {
+        TINT_CHECK_RESULT(
+            core::ir::transform::GuardControlFlowConditions(module, {immediate_data_layout}));
+    }
 
     tint::transform::multiplanar::BindingsMap multiplanar_map{};
     RemapperData remapper_data{};
@@ -159,6 +183,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
         // crbug.com/379551588: never hand the native pack/unpack 4x8 norm builtins to drivers
         // that miscompile them (ARM Mali). Mirrors the SPIR-V writer workaround.
         core_polyfills.pack_unpack_4x8_norm = options.workarounds.polyfill_pack_unpack_4x8_norm;
+        core_polyfills.pow = options.workarounds.polyfill_pow;
         TINT_CHECK_RESULT(core::ir::transform::BuiltinPolyfill(module, core_polyfills));
     }
 
@@ -234,6 +259,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
     // DemoteToHelper must come before any transform that introduces non-core instructions.
     TINT_CHECK_RESULT(core::ir::transform::DemoteToHelper(module));
 
+    // PolyfillBoolVectorDynamicLoads must come after Robustness, so the select chain uses the
+    // clamped index, and before BuiltinPolyfill.
+    if (options.workarounds.polyfill_bool_vec_dynamic_load) {
+        TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicLoads(module));
+    }
+
     TINT_CHECK_RESULT(raise::BinaryPolyfill(module));
     // Must come after zero-init as it will add builtins
     TINT_CHECK_RESULT(raise::BuiltinPolyfill(module));
@@ -261,8 +292,18 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
                                                           .immediate_data = immediate_data_layout,
                                                       }));
 
+    // Must come before DecomposeAccess, as it reads immediate data.
+    if (options.workarounds.split_entry_block_for_large_arrays) {
+        TINT_CHECK_RESULT(core::ir::transform::SplitEntryBlockForLargeArrays(
+            module, {.immediate_data_layout = immediate_data_layout}));
+    }
+
     TINT_CHECK_RESULT(core::ir::transform::DecomposeAccess(
         module, {.immediate = true, .minimum_array_size = options.minimum_immediate_size}));
+
+    // DecomposeAccess can introduce `select` builtins when extracting 16-bit scalars from a
+    // larger base type; lower them to GLSL `mix`.
+    TINT_CHECK_RESULT(raise::BuiltinPolyfill(module));
 
     // Must come after DecomposeImmediateAccess and BuiltinPolyfill as those can add bitcasts.
     TINT_CHECK_RESULT(raise::BitcastPolyfill(module));
