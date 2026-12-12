@@ -145,11 +145,11 @@ config("dawn_warnings") {
           "-Wno-lifetime-safety-all",
         ]
 
-        # Experimental lifetime-safety diagnostic that is not part of the
+        # Experimental lifetime-safety diagnostics that are not part of the
         # lifetime-safety-all group. Not known by the (older) emsdk clang used
         # for WASM builds.
         if (!is_wasm) {
-          cflags += [ "-Wno-experimental-lifetime-safety-field-origin-escape" ]
+          cflags += [ "-Wno-lifetime-safety-experimental" ]
         }
       } else {
         cflags = [
@@ -369,6 +369,8 @@ static_library("utils") {
     "compiler.h",
     "force_crash.h",
     "heap_array.h",
+    "json.cc",
+    "json.h",
     "log.cc",
     "log.h",
     "non_copyable.h",
@@ -376,9 +378,11 @@ static_library("utils") {
     "numeric.h",
     "placeholder.cc",
     "platform.h",
+    "saturating.h",
     "span.h",
     "typed_integer.h",
     "underlying_type.h",
+    "wrapping.h",
   ]
 
   if (is_win) {
@@ -404,8 +408,10 @@ dawn_nocompile_source_set("nocompile_sources") {
   sources = [
     "heap_array_nocompile.nc",
     "numeric_nocompile.nc",
+    "saturating_nocompile.nc",
     "span_nocompile.nc",
     "typed_integer_nocompile.nc",
+    "wrapping_nocompile.nc",
   ]
   if (dawn_weverything) {
     sources += [ "warning_nocompile.nc" ]
@@ -427,10 +433,13 @@ source_set("unittests") {
   sources = [
     "assert_test.cc",
     "heap_array_test.cc",
+    "json_test.cc",
     "numeric_test.cc",
+    "saturating_test.cc",
     "span_tests.cc",
     "typed_integer_tests.cc",
     "underlying_type_tests.cc",
+    "wrapping_test.cc",
   ]
 
   if (dawn_enable_partition_alloc) {

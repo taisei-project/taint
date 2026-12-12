@@ -41,14 +41,17 @@ cc_library(
     "force_crash.h",
     "gtest.h",
     "heap_array.h",
+    "json.h",
     "log.h",
     "non_copyable.h",
     "non_movable.h",
     "numeric.h",
     "platform.h",
+    "saturating.h",
     "span.h",
     "typed_integer.h",
     "underlying_type.h",
+    "wrapping.h",
   ] + select({
     "@platforms//os:windows": [
       "windows_with_undefs.h",
@@ -57,6 +60,7 @@ cc_library(
   }),
   srcs = [
     "assert.cc",
+    "json.cc",
     "log.cc",
     "placeholder.cc",
   ],
