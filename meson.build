@@ -43,6 +43,12 @@ tint_args += cpp.get_supported_arguments(
     '-Wno-c2y-extensions',
 )
 
+if cpp.get_argument_syntax() == 'msvc'
+    # msvc uses a garbage non-conformant preprocessor by default,
+    # even when asked for std:c++20
+    tint_args += '/Zc:preprocessor'
+endif
+
 # currently only includes stuff necessary for spirv->wgsl
 
 tint_src = files(
