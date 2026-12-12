@@ -44,6 +44,7 @@
 #include "src/tint/lang/core/ir/transform/demote_to_helper.h"
 #include "src/tint/lang/core/ir/transform/direct_variable_access.h"
 #include "src/tint/lang/core/ir/transform/multiplanar_external_texture.h"
+#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
 #include "src/tint/lang/core/ir/transform/prevent_infinite_loops.h"
 #include "src/tint/lang/core/ir/transform/propagate_buffer_sizes.h"
 #include "src/tint/lang/core/ir/transform/remove_continue_in_switch.h"
@@ -76,9 +77,11 @@
 #include "src/tint/lang/hlsl/writer/raise/replace_default_only_switch.h"
 #include "src/tint/lang/hlsl/writer/raise/replace_non_indexable_mat_vec_stores.h"
 #include "src/tint/lang/hlsl/writer/raise/replace_subgroup_matrix_init.h"
+#include "src/tint/lang/hlsl/writer/raise/replicate_continue_target.h"
 #include "src/tint/lang/hlsl/writer/raise/resource_table_helper.h"
 #include "src/tint/lang/hlsl/writer/raise/shader_io.h"
 #include "src/tint/lang/hlsl/writer/raise/split_workgroup_atomics.h"
+#include "src/tint/lang/hlsl/writer/raise/validate_fxc_limits.h"
 
 namespace tint::hlsl::writer {
 
@@ -209,10 +212,10 @@ Result<RaiseResult> Raise(core::ir::Module& module, const Options& options) {
         TINT_CHECK_RESULT(core::ir::transform::PreventInfiniteLoops(module));
     }
 
-    if (options.resource_table.has_value()) {
+    {
         hlsl::writer::raise::ResourceTableHelper helper;
         TINT_CHECK_RESULT(
-            core::ir::transform::ResourceTable(module, options.resource_table.value(), &helper));
+            core::ir::transform::ResourceTable(module, options.resource_table, &helper));
     }
 
     {
@@ -254,6 +257,7 @@ Result<RaiseResult> Raise(core::ir::Module& module, const Options& options) {
     {
         core::ir::transform::ConversionPolyfillConfig conversion_polyfills{};
         conversion_polyfills.ftoi = true;
+        conversion_polyfills.itof16 = true;
         TINT_CHECK_RESULT(core::ir::transform::ConversionPolyfill(module, conversion_polyfills));
     }
 
@@ -353,6 +357,12 @@ Result<RaiseResult> Raise(core::ir::Module& module, const Options& options) {
         TINT_CHECK_RESULT(core::ir::transform::CollapseSubgroupMinMax(module));
     }
 
+    // PolyfillBoolVectorDynamicLoads must come after Robustness, so the select chain uses the
+    // clamped index, and before BuiltinPolyfill, which lowers `select`.
+    if (options.workarounds.polyfill_bool_vec_dynamic_load) {
+        TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicLoads(module));
+    }
+
     TINT_CHECK_RESULT(raise::BinaryPolyfill(module));
 
     // BuiltinPolyfill must come after BinaryPolyfill and DecomposeStorageAccess as they add
@@ -393,15 +403,32 @@ Result<RaiseResult> Raise(core::ir::Module& module, const Options& options) {
     // These transforms need to be run last as various transforms introduce terminator arguments,
     // naming conflicts, and expressions that need to be explicitly not inlined.
     TINT_CHECK_RESULT(core::ir::transform::RemoveTerminatorArgs(module));
-    TINT_CHECK_RESULT(core::ir::transform::RenameConflicts(module));
     {
         core::ir::transform::ValueToLetConfig cfg;
         cfg.replace_pointer_lets = true;
         TINT_CHECK_RESULT(core::ir::transform::ValueToLet(module, cfg));
     }
 
-    // Anything which runs after this needs to handle `Property::kAllowModuleScopedLets`
+    // Anything which runs after this needs to handle `Property::kAllowModuleScopeLets`.
     TINT_CHECK_RESULT(raise::PromoteInitializers(module));
+
+    // Must run after ValueToLet and PromoteInitializers so ForLoopAnalysis sees the exact same IR
+    // as the HLSL printer, and before RenameConflicts and ValidateFxcLimits so cloned continuing
+    // declarations get unique names and are counted against FXC scalar limits.
+    {
+        raise::ReplicateContinueTargetConfig cfg;
+        cfg.preserve_for_loop_update = (options.compiler == Options::Compiler::kFXC);
+        TINT_CHECK_RESULT(raise::ReplicateContinueTarget(module, cfg));
+    }
+
+    TINT_CHECK_RESULT(core::ir::transform::RenameConflicts(module));
+
+    if (options.compiler == Options::Compiler::kFXC) {
+        /// Must run after all transforms that clone functions or introduce
+        /// variables/lets (e.g. `DirectVariableAccess`, `ValueToLet`,
+        /// `PromoteInitializers`, `ReplicateContinueTarget`).
+        TINT_CHECK_RESULT(raise::ValidateFxcLimits(module));
+    }
 
     return raise_result;
 }

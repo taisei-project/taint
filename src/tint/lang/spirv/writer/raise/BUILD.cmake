@@ -45,6 +45,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
   lang/spirv/writer/raise/builtin_polyfill.h
   lang/spirv/writer/raise/case_switch_to_if_else.cc
   lang/spirv/writer/raise/case_switch_to_if_else.h
+  lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc
+  lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h
   lang/spirv/writer/raise/expand_implicit_splats.cc
   lang/spirv/writer/raise/expand_implicit_splats.h
   lang/spirv/writer/raise/fork_explicit_layout_types.cc
@@ -57,6 +59,10 @@ tint_add_target(tint_lang_spirv_writer_raise lib
   lang/spirv/writer/raise/merge_return.h
   lang/spirv/writer/raise/pass_matrix_by_pointer.cc
   lang/spirv/writer/raise/pass_matrix_by_pointer.h
+  lang/spirv/writer/raise/polyfill_bool_vec_construct.cc
+  lang/spirv/writer/raise/polyfill_bool_vec_construct.h
+  lang/spirv/writer/raise/polyfill_nested_aggregate_construct.cc
+  lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h
   lang/spirv/writer/raise/raise.cc
   lang/spirv/writer/raise/raise.h
   lang/spirv/writer/raise/remove_unreachable_in_loop_continuing.cc
@@ -67,8 +73,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
   lang/spirv/writer/raise/resource_table_helper.h
   lang/spirv/writer/raise/shader_io.cc
   lang/spirv/writer/raise/shader_io.h
-  lang/spirv/writer/raise/unary_polyfill.cc
-  lang/spirv/writer/raise/unary_polyfill.h
+  lang/spirv/writer/raise/split_large_blocks.cc
+  lang/spirv/writer/raise/split_large_blocks.h
   lang/spirv/writer/raise/var_for_dynamic_index.cc
   lang/spirv/writer/raise/var_for_dynamic_index.h
 )
@@ -115,16 +121,19 @@ if(TINT_BUILD_SPV_WRITER)
 tint_add_target(tint_lang_spirv_writer_raise_test test
   lang/spirv/writer/raise/builtin_polyfill_test.cc
   lang/spirv/writer/raise/case_switch_to_if_else_test.cc
+  lang/spirv/writer/raise/disguise_transpose_matrix_multiply_test.cc
   lang/spirv/writer/raise/expand_implicit_splats_test.cc
   lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
   lang/spirv/writer/raise/handle_matrix_arithmetic_test.cc
   lang/spirv/writer/raise/keep_binding_array_as_pointer_test.cc
   lang/spirv/writer/raise/merge_return_test.cc
   lang/spirv/writer/raise/pass_matrix_by_pointer_test.cc
+  lang/spirv/writer/raise/polyfill_bool_vec_construct_test.cc
+  lang/spirv/writer/raise/polyfill_nested_aggregate_construct_test.cc
   lang/spirv/writer/raise/remove_unreachable_in_loop_continuing_test.cc
   lang/spirv/writer/raise/replace_unsigned_compare_zero_test.cc
   lang/spirv/writer/raise/shader_io_test.cc
-  lang/spirv/writer/raise/unary_polyfill_test.cc
+  lang/spirv/writer/raise/split_large_blocks_test.cc
   lang/spirv/writer/raise/var_for_dynamic_index_test.cc
 )
 

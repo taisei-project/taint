@@ -37,6 +37,7 @@
 #include "src/tint/lang/core/enums.h"
 #include "src/tint/lang/core/fluent_types.h"
 #include "src/tint/lang/core/ir/builder.h"
+#include "src/tint/lang/core/ir/core_builtin_call.h"
 #include "src/tint/lang/core/ir/module.h"
 #include "src/tint/lang/core/ir/transform/shader_io.h"
 #include "src/tint/lang/core/ir/validator/validate.h"
@@ -52,6 +53,41 @@ using namespace tint::core::number_suffixes;  // NOLINT
 namespace tint::spirv::writer::raise {
 
 namespace {
+
+bool IsSpirvSubgroupBuiltin(spirv::BuiltinFn fn) {
+    switch (fn) {
+        case spirv::BuiltinFn::kGroupNonUniformBallotFindMsb:
+        case spirv::BuiltinFn::kGroupNonUniformBroadcast:
+        case spirv::BuiltinFn::kGroupNonUniformBroadcastFirst:
+        case spirv::BuiltinFn::kGroupNonUniformQuadBroadcast:
+        case spirv::BuiltinFn::kGroupNonUniformQuadSwap:
+        case spirv::BuiltinFn::kGroupNonUniformShuffle:
+        case spirv::BuiltinFn::kGroupNonUniformShuffleXor:
+        case spirv::BuiltinFn::kGroupNonUniformShuffleDown:
+        case spirv::BuiltinFn::kGroupNonUniformShuffleUp:
+        case spirv::BuiltinFn::kGroupNonUniformSMin:
+        case spirv::BuiltinFn::kGroupNonUniformSMax:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// BuiltinPolyfill lowers only some subgroup builtins, so check both core and SPIR-V.
+bool UsesSubgroups(const core::ir::Module& ir) {
+    for (auto* inst : ir.Instructions()) {
+        if (auto* core_call = inst->As<core::ir::CoreBuiltinCall>()) {
+            if (core::IsSubgroup(core_call->Func())) {
+                return true;
+            }
+        } else if (auto* spv_call = inst->As<spirv::ir::BuiltinCall>()) {
+            if (IsSpirvSubgroupBuiltin(spv_call->Func())) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 /// PIMPL state for the parts of the shader IO transform specific to SPIR-V.
 /// For SPIR-V, we declare a global variable for each input and output. The wrapper entry point then
@@ -80,8 +116,14 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
     // IO index for sample_index
     std::optional<uint32_t> sample_index_idx = std::nullopt;
 
+    // IO index for position
+    std::optional<uint32_t> position_idx = std::nullopt;
+
     // True if this entry point should be wrapped in a sample_index guard.
     bool guard_sample_rate_shader = false;
+
+    // True if this entry point should be wrapped in a position guard.
+    bool guard_subgroup_shader = false;
 
     std::optional<uint32_t> global_invocation_index_index;
     std::optional<uint32_t> global_invocation_id_index;
@@ -269,6 +311,13 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
                 RequireBuiltinInput(core::BuiltinValue::kSampleIndex, ty.u32(), "sample_idx");
         }
 
+        guard_subgroup_shader =
+            config.guard_subgroup_fragment_shaders && func->IsFragment() && UsesSubgroups(ir);
+        if (guard_subgroup_shader) {
+            position_idx =
+                RequireBuiltinInput(core::BuiltinValue::kPosition, ty.vec4f(), "position");
+        }
+
         // The following builtin values are polyfilled using other builtin values:
         // * workgroup_index - workgroup_id and num_workgroups
         // * global_invocation_index - global_invocation_id, num_workgroups (and workgroup size)
@@ -419,6 +468,24 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
         auto* ptr = ty.ptr(core::AddressSpace::kOut, output.type, core::Access::kWrite);
         core::ir::Value* to = output_vars[idx]->Result();
 
+        // Work around a shader linking bug in Qualcomm's proprietary Adreno 7xx driver, which
+        // rejects whole-array stores to the ClipDistance output. See crbug.com/584989425.
+        if (config.scalarize_clip_distances &&
+            output.attributes.builtin == core::BuiltinValue::kClipDistances) {
+            auto* array = output.type->As<core::type::Array>();
+            TINT_IR_ASSERT(ir, array && array->ConstantCount().has_value());
+            auto* element_type = array->ElemType();
+            auto* element_ptr =
+                ty.ptr(core::AddressSpace::kOut, element_type, core::Access::kWrite);
+            for (uint32_t i = 0; i < array->ConstantCount().value(); ++i) {
+                auto* index = builder.Constant(u32(i));
+                auto* element = builder.Access(element_type, value, index);
+                auto* destination = builder.Access(element_ptr, to, index);
+                builder.Store(destination, element);
+            }
+            return;
+        }
+
         // SampleMask becomes an array for SPIR-V, so store to the first element.
         if (output.attributes.builtin == core::BuiltinValue::kSampleMask) {
             to = builder.Access(ptr, to, 0_u);
@@ -489,26 +556,39 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
 
     /// @copydoc ShaderIO::BackendState::FinalizeWrapper
     void FinalizeWrapper(core::ir::Function* wrapper_ep) override {
-        if (!guard_sample_rate_shader) {
-            return;
+        auto wrap_body = [&](auto make_cond) {
+            auto* old_body = wrapper_ep->Block();
+            auto* new_body = b.Block();
+            wrapper_ep->SetBlock(new_body);
+            b.Append(new_body, [&] {
+                auto* ifelse = b.If(make_cond());
+                ifelse->SetTrue(old_body);
+                b.Return(wrapper_ep);
+            });
+        };
+
+        if (guard_sample_rate_shader) {
+            TINT_IR_ASSERT(ir, sample_index_idx);
+            auto* sample_index_var = input_vars[input_indices[sample_index_idx.value()]];
+
+            // Wrap the body of the wrapper function in an `if (sample_index != 0xF0F0F0F0u)` guard.
+            // At runtime this condition is always true.
+            // See crbug.com/589728740.
+            wrap_body([&] { return b.NotEqual(b.Load(sample_index_var), 0xF0F0F0F0_u); });
         }
 
-        TINT_IR_ASSERT(ir, sample_index_idx);
-        auto* sample_index_var = input_vars[input_indices[sample_index_idx.value()]];
+        if (guard_subgroup_shader) {
+            TINT_IR_ASSERT(ir, position_idx);
+            auto* position_var = input_vars[input_indices[position_idx.value()]];
 
-        auto* old_body = wrapper_ep->Block();
-        auto* new_body = b.Block();
-        wrapper_ep->SetBlock(new_body);
-
-        // Wrap the body of the wrapper function in an `if (sample_index != 0xF0F0F0F0u)` guard.
-        // At runtime this condition is always true.
-        // See crbug.com/589728740.
-        b.Append(new_body, [&] {
-            auto* cond = b.NotEqual(b.Load(sample_index_var), 0xF0F0F0F0_u);
-            auto* ifelse = b.If(cond);
-            ifelse->SetTrue(old_body);
-            b.Return(wrapper_ep);
-        });
+            // Wrap the body of the wrapper function in a guard on the fragment position. No valid
+            // position has these bits, so at runtime this condition is always true.
+            // See crbug.com/594317281.
+            wrap_body([&] {
+                auto* pos_x = b.LoadVectorElement(position_var, 0_u);
+                return b.NotEqual(b.Bitcast(ty.u32(), pos_x), 0xF0F0F0F0_u);
+            });
+        }
     }
 
     /// @copydoc ShaderIO::BackendState::NeedsVertexPointSize

@@ -121,18 +121,6 @@ struct Options {
         /// Set to `true` to always pass matrices to user functions by pointer instead of by value.
         bool pass_matrix_by_pointer = false;
 
-        /// Set to `true` to generate polyfill for f32 and f16 negation.
-        bool polyfill_float_negation = false;
-
-        /// Set to `true` to generate polyfill for f32 and f16 abs.
-        bool polyfill_float_abs = false;
-
-        /// Set to `true` to generate polyfill for length(scalar f32 and f16).
-        bool polyfill_length_scalar_float = false;
-
-        /// Set to `true` to generate polyfill for distance(scalar f32 and f16).
-        bool polyfill_distance_scalar_float = false;
-
         /// Set to `true` to generate polyfill for f16 saturate.
         bool polyfill_saturate_as_min_max_f16 = false;
 
@@ -150,13 +138,62 @@ struct Options {
         /// comparisons against one.
         bool replace_unsigned_compare_zero = false;
 
+        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
+        /// element extractions and a branchless scalar select chain.
+        bool polyfill_bool_vec_dynamic_load = false;
+
         /// Set to `true` to polyfill dynamic component stores on boolean vectors with a branchless
         /// select-based whole vector write operation.
         bool polyfill_bool_vec_dynamic_store = false;
 
+        /// Set to `true` to store each element of the clip_distances output separately.
+        /// Works around a shader linking bug in Qualcomm's proprietary Adreno 7xx driver.
+        bool scalarize_clip_distances = false;
+
         /// Set to `true` to wrap sample-rate fragment shader entry points in a sample_index
         /// branch. Works around a sample-rate splitting bug in Imagination/PowerVR drivers.
         bool guard_sample_rate_fragment_shaders = false;
+
+        /// Set to `true` to wrap fragment shader entry points in a position branch when the shader
+        /// uses subgroup operations. Works around a shader compiler crash in Qualcomm's
+        /// proprietary Adreno driver.
+        bool guard_subgroup_fragment_shaders = false;
+
+        /// Set to `true` to build nested structs and arrays in a local variable one member at a
+        /// time instead of emitting `OpCompositeConstruct`.
+        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+        bool polyfill_nested_aggregate_construct = false;
+        /// Set to `true` to guard dynamic control-flow conditions (`If`, `BreakIf`, `Switch`)
+        /// with a non-constant zero immediate. Works around shader compiler bugs in Mali, PowerVR,
+        /// and Qualcomm drivers.
+        bool guard_control_flow_conditions = false;
+
+        /// Set to `true` to polyfill `pow(x, y)` with `exp2(y * log2(x))`.
+        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+        bool polyfill_pow = false;
+
+        /// Set to `true` to always fork non-block structures containing matrices into separate
+        /// explicitly laid out types for host-shareable address spaces.
+        /// Works around a shader compiler bug in Imagination/PowerVR drivers.
+        bool fork_explicit_layout_matrix_structs = false;
+
+        /// Set to `true` to disguise matrix multiplications with a transposed matrix operand.
+        /// Works around a shader compiler bug in Mesa Vulkan drivers.
+        bool disguise_transpose_matrix_multiply = false;
+
+        /// Set to `true` to split large basic blocks with a never-taken branch driven by a
+        /// non-constant zero immediate. Works around a shader compiler bug in Qualcomm's
+        /// proprietary Adreno driver.
+        bool split_large_blocks = false;
+
+        /// Set to `true` to build boolean vectors with mixed components from an integer vector.
+        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+        bool polyfill_bool_vec_construct = false;
+
+        /// Set to `true` to insert a never-taken early return at the start of entry points when
+        /// the module declares a large function- or private-scope array. Works around a shader
+        /// compiler bug in Qualcomm's proprietary Adreno driver.
+        bool split_entry_block_for_large_arrays = false;
 
         TINT_REFLECT(Workarounds,
                      polyfill_case_switch,
@@ -167,17 +204,24 @@ struct Options {
                      texture_sample_compare_2d_polyfill,
                      polyfill_subgroup_broadcast_f16,
                      pass_matrix_by_pointer,
-                     polyfill_float_negation,
-                     polyfill_float_abs,
-                     polyfill_length_scalar_float,
-                     polyfill_distance_scalar_float,
                      polyfill_saturate_as_min_max_f16,
                      cooperative_matrix_stride_is_matrix_elements,
                      collapse_subgroup_min_max,
                      replace_workgroup_atomic_store_with_exchange,
                      replace_unsigned_compare_zero,
+                     polyfill_bool_vec_dynamic_load,
                      polyfill_bool_vec_dynamic_store,
-                     guard_sample_rate_fragment_shaders);
+                     scalarize_clip_distances,
+                     guard_sample_rate_fragment_shaders,
+                     guard_subgroup_fragment_shaders,
+                     polyfill_nested_aggregate_construct,
+                     polyfill_pow,
+                     fork_explicit_layout_matrix_structs,
+                     guard_control_flow_conditions,
+                     disguise_transpose_matrix_multiply,
+                     split_large_blocks,
+                     polyfill_bool_vec_construct,
+                     split_entry_block_for_large_arrays);
     };
 
     /// Any options which are controlled by the presence/absence of a vulkan extension.
@@ -228,6 +272,18 @@ struct Options {
         /// points.
         bool use_subgroup_uniform_control_flow = false;
 
+        /// Set to `true` to preserve Inf/Nan for f32 using SPV_KHR_float_controls2.
+        bool use_float_controls2_32bit = false;
+
+        /// Set to `true` to preserve Inf/Nan for f16 using SPV_KHR_float_controls2.
+        bool use_float_controls2_16bit = false;
+
+        /// Set to `true` to preserve Inf/Nan for f32 using SPV_KHR_float_controls.
+        bool use_float_controls_32bit = false;
+
+        /// Set to `true` to preserve Inf/Nan for f16 using SPV_KHR_float_controls.
+        bool use_float_controls_16bit = false;
+
         TINT_REFLECT(Extensions,
                      use_demote_to_helper_invocation,
                      use_storage_input_output_16,
@@ -239,7 +295,11 @@ struct Options {
                      disable_storage_subgroup_matrix_clamping,
                      dot_4x8_packed,
                      use_maximal_reconvergence,
-                     use_subgroup_uniform_control_flow);
+                     use_subgroup_uniform_control_flow,
+                     use_float_controls2_32bit,
+                     use_float_controls2_16bit,
+                     use_float_controls_32bit,
+                     use_float_controls_16bit);
     };
 
     ///////////////////////////////////////////////////////////////////////////////////////////
@@ -300,6 +360,9 @@ struct Options {
     /// Offsets of the minDepth and maxDepth push constants.
     std::optional<RangeOffsets> depth_range_offsets = std::nullopt;
 
+    /// Offset of the non-constant zero immediate data.
+    std::optional<uint32_t> non_constant_zero_offset = std::nullopt;
+
     /// SPIR-V binary version.
     SpvVersion spirv_version = SpvVersion::kSpv13;
 
@@ -331,6 +394,7 @@ struct Options {
                  workarounds,
                  extensions,
                  depth_range_offsets,
+                 non_constant_zero_offset,
                  spirv_version,
                  resource_table,
                  substitute_overrides_config,

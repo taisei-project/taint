@@ -103,12 +103,6 @@ struct State {
                             worklist.push_back([this, builtin] { Degrees(builtin); });
                         }
                         break;
-                    case core::BuiltinFn::kDistance:
-                        if (config.distance_scalar_float &&
-                            builtin->Args()[0]->Type()->IsFloatScalar()) {
-                            worklist.push_back([this, builtin] { DistanceScalarFloat(builtin); });
-                        }
-                        break;
                     case core::BuiltinFn::kSmoothstep:
                         worklist.push_back([this, builtin] { SmoothStep(builtin); });
                         break;
@@ -137,10 +131,9 @@ struct State {
                             worklist.push_back([this, builtin] { InsertBits(builtin); });
                         }
                         break;
-                    case core::BuiltinFn::kLength:
-                        if (config.length_scalar_float &&
-                            builtin->Args()[0]->Type()->IsFloatScalar()) {
-                            worklist.push_back([this, builtin] { LengthScalarFloat(builtin); });
+                    case core::BuiltinFn::kPow:
+                        if (config.pow) {
+                            worklist.push_back([this, builtin] { Pow(builtin); });
                         }
                         break;
                     case core::BuiltinFn::kRadians:
@@ -520,17 +513,6 @@ struct State {
         call->Destroy();
     }
 
-    /// Polyfill a `distance()` builtin call for scalar f32 and f16.
-    /// @param call the builtin call instruction
-    void DistanceScalarFloat(ir::CoreBuiltinCall* call) {
-        // distance(x, y) -> abs(x - y)
-        b.InsertBefore(call, [&] {
-            auto* sub = b.Subtract(call->Args()[0], call->Args()[1]);
-            b.CallReplaceResult(call->DetachResult(), core::BuiltinFn::kAbs, sub);
-        });
-        call->Destroy();
-    }
-
     /// Polyfill an `smoothStep()` builtin call.
     /// @param call the builtin call instruction
     void SmoothStep(ir::CoreBuiltinCall* call) {
@@ -832,12 +814,23 @@ struct State {
         }
     }
 
-    /// Polyfill a `length()` builtin call for scalar f32 and f16.
+    /// Polyfill a `pow()` builtin call.
     /// @param call the builtin call instruction
-    void LengthScalarFloat(ir::CoreBuiltinCall* call) {
-        // length(x) -> abs(x)
+    void Pow(ir::CoreBuiltinCall* call) {
+        // pow(x, y) -> select(exp2(y * log2(select(x, 1, x <= 0))), 0, x <= 0)
+        auto* type = call->Result()->Type();
+        auto* x = call->Args()[0];
+        auto* y = call->Args()[1];
         b.InsertBefore(call, [&] {
-            b.CallReplaceResult(call->DetachResult(), core::BuiltinFn::kAbs, call->Args()[0]);
+            auto* zero = b.Zero(type);
+            auto* one = type->DeepestElement()->Is<core::type::F16>() ? b.MatchWidth(1_h, type)
+                                                                      : b.MatchWidth(1_f, type);
+            auto* non_positive = b.LessThanEqual(x, zero);
+            auto* safe_x = b.Call(type, core::BuiltinFn::kSelect, x, one, non_positive);
+            auto* log2_x = b.Call(type, core::BuiltinFn::kLog2, safe_x);
+            auto* exp2 = b.Call(type, core::BuiltinFn::kExp2, b.Multiply(y, log2_x));
+            b.CallReplaceResult(call->DetachResult(), core::BuiltinFn::kSelect, exp2, zero,
+                                non_positive);
         });
         call->Destroy();
     }

@@ -161,7 +161,7 @@ TEST_F(ResolverVariableValidationTest, LetTypeNotConstructible) {
     // let t2 : t1;
     auto* t1 = GlobalVar("t1", ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32()),
                          Group(0_a), Binding(0_a));
-    auto* t2 = Let(Source{{56, 78}}, "t2", Expr(t1));
+    auto* t2 = Let(Source{{56, 78}}, "t2", ast::Type{}, Expr(t1));
     WrapInFunction(t2);
 
     wgsl::AllowedFeatures allowed_features{};
@@ -463,7 +463,7 @@ TEST_F(ResolverVariableValidationTest, GlobalConstWithRuntimeExpression) {
 
 TEST_F(ResolverVariableValidationTest, ConstInitWithVar) {
     auto* v = Var("v", Expr(1_i));
-    auto* c = Const("c", Expr(Source{{12, 34}}, v));
+    auto* c = Const("c", ast::Type{}, Expr(Source{{12, 34}}, v));
     WrapInFunction(v, Decl(Source{{56, 78}}, c));
 
     EXPECT_FALSE(r()->Resolve());
@@ -475,7 +475,7 @@ TEST_F(ResolverVariableValidationTest, ConstInitWithVar) {
 
 TEST_F(ResolverVariableValidationTest, ConstInitWithOverride) {
     auto* o = Override("v", Expr(1_i));
-    auto* c = Const("c", Expr(Source{{12, 34}}, o));
+    auto* c = Const("c", ast::Type{}, Expr(Source{{12, 34}}, o));
     WrapInFunction(Decl(Source{{56, 78}}, c));
 
     EXPECT_FALSE(r()->Resolve());
@@ -486,8 +486,8 @@ TEST_F(ResolverVariableValidationTest, ConstInitWithOverride) {
 }
 
 TEST_F(ResolverVariableValidationTest, ConstInitWithLet) {
-    auto* l = Let("v", Expr(1_i));
-    auto* c = Const("c", Expr(Source{{12, 34}}, l));
+    auto* l = Let("v", ast::Type{}, Expr(1_i));
+    auto* c = Const("c", ast::Type{}, Expr(Source{{12, 34}}, l));
     WrapInFunction(l, Decl(Source{{56, 78}}, c));
 
     EXPECT_FALSE(r()->Resolve());
@@ -499,7 +499,8 @@ TEST_F(ResolverVariableValidationTest, ConstInitWithLet) {
 
 TEST_F(ResolverVariableValidationTest, ConstInitWithRuntimeExpr) {
     // const c = clamp(2, dpdx(0.5), 3);
-    auto* c = Const("c", Call("clamp", 2_a, Call(Source{{12, 34}}, "dpdx", 0.5_a), 3_a));
+    auto* c =
+        Const("c", ast::Type{}, Call("clamp", 2_a, Call(Source{{12, 34}}, "dpdx", 0.5_a), 3_a));
     WrapInFunction(Decl(Source{{56, 78}}, c));
 
     EXPECT_FALSE(r()->Resolve());
@@ -511,7 +512,7 @@ TEST_F(ResolverVariableValidationTest, ConstInitWithRuntimeExpr) {
 
 TEST_F(ResolverVariableValidationTest, ConstInitWithOverrideExpr) {
     auto* o = Override("v", Expr(1_i));
-    auto* c = Const("c", Add(10_a, Expr(Source{{12, 34}}, o)));
+    auto* c = Const("c", ast::Type{}, Add(10_a, Expr(Source{{12, 34}}, o)));
     WrapInFunction(Decl(Source{{56, 78}}, c));
 
     EXPECT_FALSE(r()->Resolve());
@@ -530,170 +531,6 @@ TEST_F(ResolverVariableValidationTest, GlobalVariable_ImmediateWithInitializer) 
     EXPECT_EQ(
         r()->error(),
         R"(1:2 error: var of address space 'immediate' cannot have an initializer. var initializers are only supported for the address spaces 'private' and 'function')");
-}
-
-TEST_F(ResolverVariableValidationTest, GlobalVariable_Immediate_Array) {
-    EXPECT_ERROR(R"(var<immediate> v : array<u32, 4>;)",
-                 R"(input.wgsl:1:20 error: arrays cannot be used in the <immediate> address space
-var<immediate> v : array<u32, 4>;
-                   ^^^^^^^^^^^^^
-
-input.wgsl:1:1 note: while instantiating 'var' v
-var<immediate> v : array<u32, 4>;
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-)");
-}
-
-TEST_F(ResolverVariableValidationTest, GlobalVariable_Immediate_ArrayInStruct) {
-    EXPECT_ERROR(R"(
-struct S {
-  a : u32,
-  b : array<u32, 4>,
-}
-var<immediate> v : S;
-)",
-                 R"(input.wgsl:4:7 error: arrays cannot be used in the <immediate> address space
-  b : array<u32, 4>,
-      ^^^^^^^^^^^^^
-
-input.wgsl:4:3 note: while analyzing structure member S.b
-  b : array<u32, 4>,
-  ^
-
-input.wgsl:6:1 note: while instantiating 'var' v
-var<immediate> v : S;
-^^^^^^^^^^^^^^^^^^^^
-)");
-}
-
-// TODO(459529440): Enable once ProgramToIr calls IR validator at end
-TEST_F(ResolverVariableValidationTest, DISABLED_FunctionScopeVar_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-fn main() {
-  var v : array<bool, 65535>;
-}
-)",
-        R"(input.wgsl:3:3 error: type has excessive number of elements (>32767) for an initializer
-  var v : array<bool, 65535>;
-  ^^^^^^^^^^^^^^^^^^^^^^^^^^
-)");
-}
-
-// TODO(459529440): Enable once ProgramToIr calls IR validator at end
-TEST_F(ResolverVariableValidationTest, DISABLED_PrivateScopeVar_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-var<private> v : array<bool, 65535>;
-)",
-        R"(input.wgsl:2:1 error: type has excessive number of elements (>32767) for an initializer
-var<private> v : array<bool, 65535>;
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-)");
-}
-
-// TODO(459529440): Enable once ProgramToIr calls IR validator at end
-TEST_F(ResolverVariableValidationTest, DISABLED_NestedArray_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-fn main() {
-  var v : array<array<bool, 256>, 256>;
-}
-)",
-        R"(input.wgsl:3:3 error: type has excessive number of elements (>32767) for an initializer
-  var v : array<array<bool, 256>, 256>;
-  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-)");
-}
-
-// TODO(459529440): Enable once ProgramToIr calls IR validator at end
-TEST_F(ResolverVariableValidationTest, DISABLED_StructInArray_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-struct S {
-  a : u32,
-  b : u32,
-  c : u32,
-  d : u32,
-}
-fn main() {
-  var v : array<S, 10000>;
-}
-)",
-        R"(input.wgsl:9:3 error: type has excessive number of elements (>32767) for an initializer
-  var v : array<S, 10000>;
-  ^^^^^^^^^^^^^^^^^^^^^^^
-)");
-}
-
-// TODO(459529440): Enable once ProgramToIr calls IR validator at end
-TEST_F(ResolverVariableValidationTest, DISABLED_StructWithMultipleArrays_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-struct S {
-  a : array<bool, 20000>,
-  b : array<bool, 20000>,
-}
-fn main() {
-  var v : S;
-}
-)",
-        R"(input.wgsl:7:3 error: type has excessive number of elements (>32767) for an initializer
-  var v : S;
-  ^^^^^^^^^
-)");
-}
-
-TEST_F(ResolverVariableValidationTest, WorkgroupScopeVar_ExcessiveElements_Success) {
-    EXPECT_SUCCESS(R"(
-var<workgroup> v : array<bool, 65535>;
-)");
-}
-
-// TODO(459529440): Enable once ProgramToIr calls IR validator at end
-TEST_F(ResolverVariableValidationTest, DISABLED_Let_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-fn main() {
-  let v : array<bool, 65535> = array<bool, 65535>();
-}
-)",
-        R"(input.wgsl:3:32 error: array constructor has excessive number of elements (>32767)
-  let v : array<bool, 65535> = array<bool, 65535>();
-                               ^^^^^^^^^^^^^^^^^^
-)");
-}
-
-TEST_F(ResolverVariableValidationTest, PhonyAssignment_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-@group(0) @binding(0) var<storage> v : array<i32, 1000000>;
-fn main() {
-  _ = v;
-}
-)",
-        R"(input.wgsl:4:7 error: array count (1000000) must be less than 65536
-  _ = v;
-      ^
-)");
-}
-
-TEST_F(ResolverVariableValidationTest, ReturnType_ExcessiveElements) {
-    EXPECT_ERROR(
-        R"(
-@group(0) @binding(0) var<storage> v : array<i32, 1000000>;
-fn foo() -> array<i32, 1000000> {
-  return v;
-}
-)",
-        R"(input.wgsl:3:13 error: array count (1000000) must be less than 65536
-fn foo() -> array<i32, 1000000> {
-            ^^^^^^^^^^^^^^^^^^^
-
-input.wgsl:3:13 note: while instantiating return type for foo
-fn foo() -> array<i32, 1000000> {
-            ^^^^^^^^^^^^^^^^^^^
-)");
 }
 
 }  // namespace

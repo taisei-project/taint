@@ -314,18 +314,6 @@ TEST_F(ResolverTypeValidationTest, ArraySize_IVecConst) {
         "12:34 error: array count must evaluate to an integer expression, but is type 'vec2<i32>'");
 }
 
-TEST_F(ResolverTypeValidationTest, ArraySize_FloatOverride) {
-    EXPECT_ERROR(
-        R"(
-override size = 10.0;
-var<private> a : array<f32, size>;
-)",
-        R"(input.wgsl:3:29 error: array count must evaluate to an integer expression, but is type 'f32'
-var<private> a : array<f32, size>;
-                            ^^^^
-)");
-}
-
 TEST_F(ResolverTypeValidationTest, ArraySize_UnderElementCountLimit) {
     // var<private> a : array<f32, 65535>;
     GlobalVar("a", ty.array(ty.f32(), Expr(Source{{12, 34}}, 65535_a)),
@@ -477,7 +465,7 @@ TEST_F(ResolverTypeValidationTest, ArraySize_NamedOverride_FunctionLet_Implicit)
     GlobalVar("w", ty.array(ty.f32(), Expr("size")), core::AddressSpace::kWorkgroup);
     Func("f", tint::Empty, ty.void_(),
          Vector{
-             Decl(Let(Source{{12, 34}}, "a", Expr("w"))),
+             Decl(Let(Source{{12, 34}}, "a", ast::Type{}, Expr("w"))),
          });
     EXPECT_FALSE(r()->Resolve());
     EXPECT_EQ(
@@ -579,7 +567,7 @@ TEST_F(ResolverTypeValidationTest, ArraySize_FunctionConst) {
     //   const size = 10;
     //   var a : array<f32, size>;
     // }
-    auto* size = Const("size", Expr(10_i));
+    auto* size = Const("size", ast::Type{}, Expr(10_i));
     auto* a = Var("a", ty.array(ty.f32(), Expr(Source{{12, 34}}, "size")));
     WrapInFunction(size, a);
     EXPECT_TRUE(r()->Resolve()) << r()->error();
@@ -590,7 +578,7 @@ TEST_F(ResolverTypeValidationTest, ArraySize_FunctionLet) {
     //   let size = 10;
     //   var a : array<f32, size>;
     // }
-    auto* size = Let("size", Expr(10_i));
+    auto* size = Let("size", ast::Type{}, Expr(10_i));
     auto* a = Var("a", ty.array(ty.f32(), Expr(Source{{12, 34}}, "size")));
     WrapInFunction(size, a);
     EXPECT_FALSE(r()->Resolve());

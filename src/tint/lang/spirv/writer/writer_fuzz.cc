@@ -25,6 +25,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <algorithm>
 #include <mutex>
 #include <span>
 #include <string>
@@ -34,9 +35,12 @@
 #include "src/tint/cmd/fuzz/common/ir_fuzzer.h"
 #include "src/tint/lang/core/ir/disassembler.h"
 #include "src/tint/lang/core/ir/referenced_module_vars.h"
+#include "src/tint/lang/core/ir/var.h"
+#include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/spirv/validate/validate.h"
 #include "src/tint/lang/spirv/writer/printer/printer.h"
 #include "src/tint/lang/spirv/writer/writer.h"
+#include "src/tint/utils/math/math.h"
 
 #if TINT_BUILD_FUZZER_VULKAN_SUPPORT
 #include <vulkan/vulkan.h>
@@ -67,8 +71,6 @@ struct FuzzedOptions {
     bool subgroup_shuffle_clamped;
     bool polyfill_subgroup_broadcast_f16;
     bool pass_matrix_by_pointer;
-    bool polyfill_float_negation;
-    bool polyfill_float_abs;
     bool use_demote_to_helper_invocation;
     bool use_storage_input_output_16;
     bool use_zero_initialize_workgroup_memory;
@@ -84,14 +86,23 @@ struct FuzzedOptions {
     bool polyfill_saturate_as_min_max_f16;
     bool multisampled_framebuffer_fetch;
     bool cooperative_matrix_stride_is_matrix_elements;
-    bool polyfill_length_scalar_float;
-    bool polyfill_distance_scalar_float;
     bool collapse_subgroup_min_max;
     bool replace_workgroup_atomic_store_with_exchange;
     bool replace_unsigned_compare_zero;
     bool polyfill_bool_vec_dynamic_store;
     bool disable_uniform_runtime_sized_array_index_clamping;
+    bool scalarize_clip_distances;
+    bool polyfill_bool_vec_dynamic_load;
     bool guard_sample_rate_fragment_shaders;
+    bool guard_subgroup_fragment_shaders;
+    bool polyfill_nested_aggregate_construct;
+    bool polyfill_pow;
+    bool fork_explicit_layout_matrix_structs;
+    bool guard_control_flow_conditions;
+    bool disguise_transpose_matrix_multiply;
+    bool split_large_blocks;
+    bool polyfill_bool_vec_construct;
+    bool split_entry_block_for_large_arrays;
 
     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
     TINT_REFLECT(FuzzedOptions,
@@ -109,8 +120,6 @@ struct FuzzedOptions {
                  subgroup_shuffle_clamped,
                  polyfill_subgroup_broadcast_f16,
                  pass_matrix_by_pointer,
-                 polyfill_float_negation,
-                 polyfill_float_abs,
                  use_demote_to_helper_invocation,
                  use_storage_input_output_16,
                  use_zero_initialize_workgroup_memory,
@@ -126,14 +135,23 @@ struct FuzzedOptions {
                  polyfill_saturate_as_min_max_f16,
                  multisampled_framebuffer_fetch,
                  cooperative_matrix_stride_is_matrix_elements,
-                 polyfill_length_scalar_float,
-                 polyfill_distance_scalar_float,
                  collapse_subgroup_min_max,
                  replace_workgroup_atomic_store_with_exchange,
                  replace_unsigned_compare_zero,
                  polyfill_bool_vec_dynamic_store,
                  disable_uniform_runtime_sized_array_index_clamping,
-                 guard_sample_rate_fragment_shaders);
+                 scalarize_clip_distances,
+                 polyfill_bool_vec_dynamic_load,
+                 guard_sample_rate_fragment_shaders,
+                 guard_subgroup_fragment_shaders,
+                 polyfill_nested_aggregate_construct,
+                 polyfill_pow,
+                 fork_explicit_layout_matrix_structs,
+                 guard_control_flow_conditions,
+                 disguise_transpose_matrix_multiply,
+                 split_large_blocks,
+                 polyfill_bool_vec_construct,
+                 split_entry_block_for_large_arrays);
     TINT_REFLECT_HASH_CODE(FuzzedOptions);
 };
 
@@ -373,8 +391,6 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
     options.workarounds.polyfill_subgroup_broadcast_f16 =
         fuzzed_options.polyfill_subgroup_broadcast_f16;
     options.workarounds.pass_matrix_by_pointer = fuzzed_options.pass_matrix_by_pointer;
-    options.workarounds.polyfill_float_negation = fuzzed_options.polyfill_float_negation;
-    options.workarounds.polyfill_float_abs = fuzzed_options.polyfill_float_abs;
     options.extensions.use_demote_to_helper_invocation =
         fuzzed_options.use_demote_to_helper_invocation;
     options.extensions.use_storage_input_output_16 = fuzzed_options.use_storage_input_output_16;
@@ -396,9 +412,6 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
         fuzzed_options.texture_sample_compare_2d_polyfill;
     options.workarounds.polyfill_saturate_as_min_max_f16 =
         fuzzed_options.polyfill_saturate_as_min_max_f16;
-    options.workarounds.polyfill_length_scalar_float = fuzzed_options.polyfill_length_scalar_float;
-    options.workarounds.polyfill_distance_scalar_float =
-        fuzzed_options.polyfill_distance_scalar_float;
     options.workarounds.cooperative_matrix_stride_is_matrix_elements =
         fuzzed_options.cooperative_matrix_stride_is_matrix_elements;
     options.workarounds.collapse_subgroup_min_max = fuzzed_options.collapse_subgroup_min_max;
@@ -406,11 +419,54 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
         fuzzed_options.replace_workgroup_atomic_store_with_exchange;
     options.workarounds.replace_unsigned_compare_zero =
         fuzzed_options.replace_unsigned_compare_zero;
+    options.workarounds.polyfill_bool_vec_dynamic_load =
+        fuzzed_options.polyfill_bool_vec_dynamic_load;
     options.workarounds.polyfill_bool_vec_dynamic_store =
         fuzzed_options.polyfill_bool_vec_dynamic_store;
+    options.workarounds.scalarize_clip_distances = fuzzed_options.scalarize_clip_distances;
     options.workarounds.guard_sample_rate_fragment_shaders =
         fuzzed_options.guard_sample_rate_fragment_shaders;
+    options.workarounds.guard_subgroup_fragment_shaders =
+        fuzzed_options.guard_subgroup_fragment_shaders;
+    options.workarounds.polyfill_nested_aggregate_construct =
+        fuzzed_options.polyfill_nested_aggregate_construct;
+    options.workarounds.polyfill_pow = fuzzed_options.polyfill_pow;
+    options.workarounds.fork_explicit_layout_matrix_structs =
+        fuzzed_options.fork_explicit_layout_matrix_structs;
+    options.workarounds.guard_control_flow_conditions =
+        fuzzed_options.guard_control_flow_conditions;
+    options.workarounds.disguise_transpose_matrix_multiply =
+        fuzzed_options.disguise_transpose_matrix_multiply;
+    options.workarounds.split_large_blocks = fuzzed_options.split_large_blocks;
+    options.workarounds.polyfill_bool_vec_construct = fuzzed_options.polyfill_bool_vec_construct;
+    options.workarounds.split_entry_block_for_large_arrays =
+        fuzzed_options.split_entry_block_for_large_arrays;
     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+
+    // Find the next available immediate offset for the non-constant zero value if needed.
+    if (fuzzed_options.guard_control_flow_conditions || fuzzed_options.split_large_blocks ||
+        fuzzed_options.split_entry_block_for_large_arrays) {
+        uint64_t offset = 0;
+        for (auto* inst : *module.root_block) {
+            if (auto* var = inst->As<core::ir::Var>()) {
+                auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
+                if (ptr && ptr->AddressSpace() == core::AddressSpace::kImmediate) {
+                    offset = std::max<uint64_t>(
+                        offset, tint::RoundUp<uint64_t>(4u, uint64_t{ptr->StoreType()->Size()}));
+                }
+            }
+        }
+        if (options.depth_range_offsets.has_value()) {
+            offset = std::max<uint64_t>(
+                offset,
+                tint::RoundUp<uint64_t>(4u, uint64_t{options.depth_range_offsets->min} + 4u));
+            offset = std::max<uint64_t>(
+                offset,
+                tint::RoundUp<uint64_t>(4u, uint64_t{options.depth_range_offsets->max} + 4u));
+        }
+        options.non_constant_zero_offset =
+            static_cast<uint32_t>(std::min<uint64_t>(offset, 0x0FFCu));
+    }
 
     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));
 

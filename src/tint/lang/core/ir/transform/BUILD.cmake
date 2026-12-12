@@ -67,11 +67,15 @@ tint_add_target(tint_lang_core_ir_transform lib
   lang/core/ir/transform/demote_to_helper.h
   lang/core/ir/transform/direct_variable_access.cc
   lang/core/ir/transform/direct_variable_access.h
+  lang/core/ir/transform/guard_control_flow_conditions.cc
+  lang/core/ir/transform/guard_control_flow_conditions.h
   lang/core/ir/transform/lower_swizzle_view.cc
   lang/core/ir/transform/lower_swizzle_view.h
   lang/core/ir/transform/multiplanar_external_texture.cc
   lang/core/ir/transform/multiplanar_external_texture.h
   lang/core/ir/transform/multiplanar_options.h
+  lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.cc
+  lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h
   lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.cc
   lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h
   lang/core/ir/transform/prepare_immediate_data.cc
@@ -104,6 +108,8 @@ tint_add_target(tint_lang_core_ir_transform lib
   lang/core/ir/transform/signed_integer_polyfill.h
   lang/core/ir/transform/single_entry_point.cc
   lang/core/ir/transform/single_entry_point.h
+  lang/core/ir/transform/split_entry_block_for_large_arrays.cc
+  lang/core/ir/transform/split_entry_block_for_large_arrays.h
   lang/core/ir/transform/substitute_overrides.cc
   lang/core/ir/transform/substitute_overrides.h
   lang/core/ir/transform/value_to_let.cc
@@ -161,9 +167,11 @@ tint_add_target(tint_lang_core_ir_transform_test test
   lang/core/ir/transform/decompose_access_test.cc
   lang/core/ir/transform/demote_to_helper_test.cc
   lang/core/ir/transform/direct_variable_access_test.cc
+  lang/core/ir/transform/guard_control_flow_conditions_test.cc
   lang/core/ir/transform/helper_test.h
   lang/core/ir/transform/lower_swizzle_view_test.cc
   lang/core/ir/transform/multiplanar_external_texture_test.cc
+  lang/core/ir/transform/polyfill_bool_vector_dynamic_loads_test.cc
   lang/core/ir/transform/polyfill_bool_vector_dynamic_stores_test.cc
   lang/core/ir/transform/prepare_immediate_data_test.cc
   lang/core/ir/transform/preserve_padding_test.cc
@@ -178,6 +186,7 @@ tint_add_target(tint_lang_core_ir_transform_test test
   lang/core/ir/transform/robustness_test.cc
   lang/core/ir/transform/signed_integer_polyfill_test.cc
   lang/core/ir/transform/single_entry_point_test.cc
+  lang/core/ir/transform/split_entry_block_for_large_arrays_test.cc
   lang/core/ir/transform/substitute_overrides_test.cc
   lang/core/ir/transform/value_to_let_test.cc
   lang/core/ir/transform/vectorize_scalar_matrix_constructors_test.cc
@@ -211,60 +220,3 @@ tint_target_add_external_dependencies(tint_lang_core_ir_transform_test test
   "gtest"
   "src_utils"
 )
-
-if(TINT_BUILD_FUZZERS)
-################################################################################
-# Target:    tint_lang_core_ir_transform_fuzz
-# Kind:      fuzz
-# Condition: TINT_BUILD_FUZZERS
-################################################################################
-tint_add_target(tint_lang_core_ir_transform_fuzz fuzz
-  lang/core/ir/transform/bgra8unorm_polyfill_fuzz.cc
-  lang/core/ir/transform/binary_polyfill_fuzz.cc
-  lang/core/ir/transform/binding_remapper_fuzz.cc
-  lang/core/ir/transform/block_decorated_structs_fuzz.cc
-  lang/core/ir/transform/builtin_polyfill_fuzz.cc
-  lang/core/ir/transform/combine_access_instructions_fuzz.cc
-  lang/core/ir/transform/conversion_polyfill_fuzz.cc
-  lang/core/ir/transform/dead_code_elimination_fuzz.cc
-  lang/core/ir/transform/demote_to_helper_fuzz.cc
-  lang/core/ir/transform/direct_variable_access_fuzz.cc
-  lang/core/ir/transform/multiplanar_external_texture_fuzz.cc
-  lang/core/ir/transform/preserve_padding_fuzz.cc
-  lang/core/ir/transform/remove_terminator_args_fuzz.cc
-  lang/core/ir/transform/rename_conflicts_fuzz.cc
-  lang/core/ir/transform/robustness_fuzz.cc
-  lang/core/ir/transform/single_entry_point_fuzz.cc
-  lang/core/ir/transform/substitute_overrides_fuzz.cc
-  lang/core/ir/transform/value_to_let_fuzz.cc
-  lang/core/ir/transform/vectorize_scalar_matrix_constructors_fuzz.cc
-  lang/core/ir/transform/zero_init_workgroup_memory_fuzz.cc
-)
-
-tint_target_add_dependencies(tint_lang_core_ir_transform_fuzz fuzz
-  tint_api_common
-  tint_cmd_fuzz_common
-  tint_lang_core
-  tint_lang_core_constant
-  tint_lang_core_ir
-  tint_lang_core_ir_transform
-  tint_lang_core_ir_validator
-  tint_lang_core_type
-  tint_utils
-  tint_utils_containers
-  tint_utils_diagnostic
-  tint_utils_ice
-  tint_utils_macros
-  tint_utils_math
-  tint_utils_memory
-  tint_utils_reflection
-  tint_utils_rtti
-  tint_utils_symbol
-  tint_utils_text
-)
-
-tint_target_add_external_dependencies(tint_lang_core_ir_transform_fuzz fuzz
-  "src_utils"
-)
-
-endif(TINT_BUILD_FUZZERS)

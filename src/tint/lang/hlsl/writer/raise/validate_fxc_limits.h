@@ -1,4 +1,4 @@
-// Copyright 2025 The Dawn & Tint Authors
+// Copyright 2026 The Dawn & Tint Authors
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
@@ -25,10 +25,11 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifndef SRC_TINT_LANG_SPIRV_WRITER_RAISE_UNARY_POLYFILL_H_
-#define SRC_TINT_LANG_SPIRV_WRITER_RAISE_UNARY_POLYFILL_H_
+#ifndef SRC_TINT_LANG_HLSL_WRITER_RAISE_VALIDATE_FXC_LIMITS_H_
+#define SRC_TINT_LANG_HLSL_WRITER_RAISE_VALIDATE_FXC_LIMITS_H_
 
-#include "src/tint/lang/core/ir/validator/validate.h"
+#include <cstdint>
+
 #include "src/tint/utils/result.h"
 
 // Forward declarations.
@@ -36,22 +37,35 @@ namespace tint::core::ir {
 class Module;
 }  // namespace tint::core::ir
 
-namespace tint::spirv::writer::raise {
+namespace tint::hlsl::writer::raise {
 
-/// Configuration for the UnaryPolyfill transform.
-struct UnaryPolyfillConfig {
-    /// If true, polyfill f32 and f16 negation with bit manipulation.
-    bool polyfill_float_negation = false;
-    /// If true, polyfill f32 and f16 abs.
-    bool polyfill_float_abs = false;
-};
+/// Overhead scalar slots FXC accounts per variable declaration.
+constexpr uint64_t kFxcVarScalarOverhead = 2;
 
-/// UnaryPolyfill is a transform that replaces unary instructions with polyfills.
-/// @param module the module to transform
-/// @param config the configuration used in the polyfill function
+/// Maximum shader-wide scalar slot budget for FXC.
+/// FXC fails with 0x80070216 at 2^29 (536,870,912) total scalar slots and crashes with
+/// 0xC0000005 when wrapping around 2^32. A 1024-slot margin leaves headroom for FXC-internal
+/// temporaries and any compiler-synthesized constants.
+constexpr uint64_t kMaxFxcShaderScalars = (1ULL << 29) - 1024;
+
+/// Maximum scalar count for a single `private` (`static`) global variable in FXC.
+/// FXC fails with 0x80004005 at 16,384 scalars.
+constexpr uint64_t kMaxFxcPrivateVarScalars = 16383;
+
+/// Maximum scalar count for a single `static const`, struct, or composite declaration in FXC.
+/// FXC fails with 0x80070216 at 65,536 scalars.
+constexpr uint64_t kMaxFxcCompositeScalars = 65535;
+
+/// ValidateFxcLimits validates that the module does not exceed FXC's scalar limits, preventing
+/// internal compiler errors (0x80070216, 0x80004005) and crashes (0xC0000005).
+///
+/// Must run after all transforms that clone functions or introduce variables/lets (e.g.
+/// `DirectVariableAccess`, `ValueToLet`, `PromoteInitializers`).
+///
+/// @param ir the module to validate
 /// @returns success or failure
-Result<SuccessType> UnaryPolyfill(core::ir::Module& module, const UnaryPolyfillConfig& config);
+Result<SuccessType> ValidateFxcLimits(core::ir::Module& ir);
 
-}  // namespace tint::spirv::writer::raise
+}  // namespace tint::hlsl::writer::raise
 
-#endif  // SRC_TINT_LANG_SPIRV_WRITER_RAISE_UNARY_POLYFILL_H_
+#endif  // SRC_TINT_LANG_HLSL_WRITER_RAISE_VALIDATE_FXC_LIMITS_H_

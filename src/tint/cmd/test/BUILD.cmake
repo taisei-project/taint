@@ -88,12 +88,6 @@ tint_target_add_external_dependencies(tint_cmd_test_test_cmd test_cmd
   "src_utils_crash_handler"
 )
 
-if(TINT_BUILD_FUZZERS)
-  tint_target_add_dependencies(tint_cmd_test_test_cmd test_cmd
-    tint_cmd_fuzz_common_test
-  )
-endif(TINT_BUILD_FUZZERS)
-
 if(TINT_BUILD_GLSL_VALIDATOR AND TINT_BUILD_GLSL_WRITER)
   tint_target_add_dependencies(tint_cmd_test_test_cmd test_cmd
     tint_lang_glsl_writer_test
@@ -167,8 +161,8 @@ if(TINT_BUILD_WGSL_READER)
     tint_lang_wgsl_reader_lower_test
     tint_lang_wgsl_reader_parser_test
     tint_lang_wgsl_reader_program_to_ir_test
+    tint_lang_wgsl_reader_validation_test
     tint_lang_wgsl_reader_test
-    tint_lang_wgsl_resolver_test
   )
 endif(TINT_BUILD_WGSL_READER)
 
@@ -178,6 +172,7 @@ if(TINT_BUILD_WGSL_READER OR TINT_BUILD_WGSL_WRITER)
     tint_lang_wgsl_ast_test
     tint_lang_wgsl_ir_test
     tint_lang_wgsl_program_test
+    tint_lang_wgsl_resolver_test
     tint_lang_wgsl_sem_test
     tint_lang_wgsl_test
   )

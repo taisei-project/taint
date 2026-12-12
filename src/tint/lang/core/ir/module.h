@@ -64,6 +64,8 @@ enum class Property : uint8_t {
     kAllow64BitIntegers,
     /// Allows use of 16-bit floats.
     kAllow16BitFloats,
+    /// Allows use of 16-bit bfloats.
+    kAllow16BitBFloats,
     /// Allows input_attachment_index to be associated with any type
     kAllowAnyInputAttachmentIndexType,
     /// Allows lets to have any type.
@@ -78,6 +80,8 @@ enum class Property : uint8_t {
     kAllowDuplicateBindings,
     /// Allows @location on structs, matrices, and arrays that have numeric elements
     kAllowLocationForNumericComposites,
+    /// Allows vertex entry points without a @builtin(position) output.
+    kAllowMissingVertexPosition,
     /// Allows module scoped lets
     kAllowModuleScopeLets,
     /// Allows MSL specific entry point interface variance.
@@ -134,6 +138,7 @@ auto& operator<<(STREAM& out, Property p) {
         CASE(AllowClipDistancesOnF32ScalarAndVector);
         CASE(AllowDuplicateBindings);
         CASE(AllowLocationForNumericComposites);
+        CASE(AllowMissingVertexPosition);
         CASE(AllowModuleScopeLets);
         CASE(AllowMslEntryPointInterface);
         CASE(AllowMultipleEntryPoints);
@@ -149,6 +154,7 @@ auto& operator<<(STREAM& out, Property p) {
         CASE(AllowVectorElementPointer);
         CASE(AllowBufferTypes);
         CASE(Allow16BitFloats);
+        CASE(Allow16BitBFloats);
         CASE(DisallowVectorMinMaxClamp);
         CASE(AllowSwizzleView);
     }

@@ -152,6 +152,9 @@ struct Options {
 
     bool rename_all = false;
     bool enable_robustness = true;
+    bool polyfill_bool_vec_dynamic_load = false;
+    bool polyfill_pow = false;
+    bool split_entry_block_for_large_arrays = false;
 
     bool dump_ir = false;
     bool enable_ir_validation_asserts = true;
@@ -169,6 +172,14 @@ struct Options {
 
 #if TINT_BUILD_SPV_WRITER
     bool use_storage_input_output_16 = true;
+    bool use_float_controls2_32bit = false;
+    bool use_float_controls2_16bit = false;
+    bool use_float_controls_32bit = false;
+    bool use_float_controls_16bit = false;
+    bool polyfill_nested_aggregate_construct = false;
+    bool polyfill_bool_vec_construct = false;
+    bool disguise_transpose_matrix_multiply = false;
+    bool split_large_blocks = false;
     tint::spirv::writer::SpvVersion spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
 
     std::unordered_set<tint::BindingPoint> ycbcr_bindings;
@@ -351,6 +362,22 @@ If not provided, will be inferred from input filename extension:
     auto& rename_all = options.Add<BoolOption>("rename-all", "Renames all symbols", Default{false});
     TINT_DEFER(opts->rename_all = *rename_all.value);
 
+    auto& polyfill_bool_vec_dynamic_load = options.Add<BoolOption>(
+        "polyfill-bool-vec-dynamic-load", "Polyfill dynamically indexed reads of boolean vectors",
+        Default{false});
+    TINT_DEFER(opts->polyfill_bool_vec_dynamic_load = *polyfill_bool_vec_dynamic_load.value);
+
+    auto& polyfill_pow = options.Add<BoolOption>(
+        "polyfill-pow", "Polyfill pow(x, y) with exp2(y * log2(x))", Default{false});
+    TINT_DEFER(opts->polyfill_pow = *polyfill_pow.value);
+
+    auto& split_entry_block_for_large_arrays = options.Add<BoolOption>(
+        "split-entry-block-for-large-arrays",
+        "Insert a never-taken early return at entry points when large local arrays are present",
+        Default{false});
+    TINT_DEFER(opts->split_entry_block_for_large_arrays =
+                   *split_entry_block_for_large_arrays.value);
+
 #if TINT_BUILD_WGSL_WRITER
     auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
     TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
@@ -440,6 +467,20 @@ violations that may be produced)",
         }
     });
 
+    // The subgroups counterpart of --allow-non-uniform-derivatives (HLSL's wave operations act on
+    // the active lanes wherever they are called; UE's desktop shaders call them in divergent
+    // control flow)
+    auto& allow_nus = options.Add<BoolOption>(
+        "allow-non-uniform-subgroups",
+        R"(Allow non-uniform subgroup operations by inserting a module-scope directive to suppress any
+subgroup uniformity violations that may be produced)",
+        Default{false});
+    TINT_DEFER({
+        if (allow_nus.value.value_or(false)) {
+            opts->wgsl_writer_options.allow_non_uniform_subgroup_operations = true;
+        }
+    });
+
     auto& ignore_unreachable = options.Add<BoolOption>(
         "disable-unreachable-code-warning",
         R"(Disable the warning for unreachable code when converting to WGSL)", Default{false});
@@ -476,6 +517,52 @@ violations that may be produced)",
         options.Add<BoolOption>("use-storage-input-output-16",
                                 "Use the StorageInputOutput16 SPIR-V capability", Default{true});
     TINT_DEFER(opts->use_storage_input_output_16 = *use_storage_input_output_16.value);
+    auto& use_float_controls2_32bit = options.Add<BoolOption>(
+        "use-float-controls2-32bit",
+        "Use SPV_KHR_float_controls2 to preserve inf/nan for 32-bit floats", Default(false));
+    TINT_DEFER(opts->use_float_controls2_32bit = *use_float_controls2_32bit.value);
+    auto& use_float_controls2_16bit = options.Add<BoolOption>(
+        "use-float-controls2-16bit",
+        "Use SPV_KHR_float_controls2 to preserve inf/nan for 16-bit floats", Default(false));
+    TINT_DEFER(opts->use_float_controls2_16bit = *use_float_controls2_16bit.value);
+    auto& use_float_controls_32bit =
+        options.Add<BoolOption>("use-float-controls-32bit",
+                                "Use SPV_KHR_float_controls to preserve inf/nan for 32-bit floats, "
+                                "unless --use-float-controls2 is specified",
+                                Default(false));
+    TINT_DEFER(opts->use_float_controls_32bit = *use_float_controls_32bit.value);
+    auto& use_float_controls_16bit =
+        options.Add<BoolOption>("use-float-controls-16bit",
+                                "Use SPV_KHR_float_controls to preserve inf/nan for 16-bit floats, "
+                                "unless --use-float-controls2 is specified",
+                                Default(false));
+    TINT_DEFER(opts->use_float_controls_16bit = *use_float_controls_16bit.value);
+
+    auto& polyfill_nested_aggregate_construct = options.Add<BoolOption>(
+        "polyfill-nested-aggregate-construct",
+        "Build nested structs and arrays in a local variable instead of OpCompositeConstruct "
+        "(SPIR-V only)",
+        Default{false});
+    TINT_DEFER(opts->polyfill_nested_aggregate_construct =
+                   *polyfill_nested_aggregate_construct.value);
+
+    auto& polyfill_bool_vec_construct = options.Add<BoolOption>(
+        "polyfill-bool-vec-construct",
+        "Build boolean vectors with mixed components from an integer vector (SPIR-V only)",
+        Default{false});
+    TINT_DEFER(opts->polyfill_bool_vec_construct = *polyfill_bool_vec_construct.value);
+
+    auto& disguise_transpose_matrix_multiply = options.Add<BoolOption>(
+        "disguise-transpose-matrix-multiply",
+        "Disguise non-square matrix multiplications with a transposed matrix operand (SPIR-V only)",
+        Default{false});
+    TINT_DEFER(opts->disguise_transpose_matrix_multiply =
+                   *disguise_transpose_matrix_multiply.value);
+
+    auto& split_large_blocks = options.Add<BoolOption>(
+        "split-large-blocks",
+        "Split large basic blocks with compiler-opaque branches (SPIR-V only)", Default{false});
+    TINT_DEFER(opts->split_large_blocks = *split_large_blocks.value);
 
     tint::Vector<EnumName<tint::spirv::writer::SpvVersion>, 2> version_enum_names{
         EnumName(tint::spirv::writer::SpvVersion::kSpv13, "1.3"),
@@ -536,13 +623,12 @@ When specified, automatically enables MSL validation)",
         R"(Mapping for argument buffer struct members, format is GROUP.BINDING[:ARRAY_SIZE][=PLACEHOLDER_TYPE], comma separated)",
         Alias{"argument-buffer-member"});
 
-    auto& dynamic_buffer = options.Add<StringOption>(
-        "dynamic-offset-buffer",
-        R"(Mapping for a dynamic offset buffer, format is GROUP=DYNAMIC_BUFFER_ID, comma separated))");
-
-    auto& dynamic_offset = options.Add<StringOption>(
-        "dynamic-offset",
-        R"(Mapping for dynamic buffers to be attached to the entry point, format is GROUP.BINDING=OFFSET, comma separated. BINDING is the BindingIndex, not @binding BindingNumber))");
+    auto& arg_buffers_dynamic_offsets = options.Add<StringOption>(
+        "argument-buffers-dynamic-offset",
+        R"(When using argument buffers, sets where to get the dynamic offset
+for bindings. Format is GROUP.BINDING=INDEX, comma separated. BINDING
+is the post-BindingRemapper binding (i.e. Dawn BufferIndex, MSL
+[[id(N)]]); INDEX is the index in tint_dynamic_offsets)");
 
     auto& enable_tensors = options.Add<BoolOption>(
         "enable-tensors", "Enable Metal 4 tensor operations in MSL", Default{false});
@@ -866,43 +952,19 @@ Options:
         }
     }
 
-    if (dynamic_buffer.value.has_value()) {
-        for (auto db : tint::Split(*dynamic_buffer.value, ",")) {
-            auto parts = tint::Split(db, "=");
-            if (parts.Length() != 2) {
-                std::cerr
-                    << "dynamic-offset-buffer values must be of the form GROUP=DYNAMIC_BUFFER_ID\n";
-                return false;
-            }
-
-            uint32_t group = 0;
-            // SAFETY: `parts` are subviews of str, which is a valid string_view
-            DAWN_UNSAFE_BUFFERS(
-                std::from_chars(parts[0].data(), parts[0].data() + parts[0].size(), group, 10));
-
-            uint32_t idx = 0;
-            // SAFETY: `parts` are subviews of str, which is a valid string_view
-            DAWN_UNSAFE_BUFFERS(
-                std::from_chars(parts[1].data(), parts[1].data() + parts[1].size(), idx, 10));
-
-            if (!opts->group_to_argument_buffer_info.contains(group)) {
-                opts->group_to_argument_buffer_info.insert({group, {}});
-            }
-            opts->group_to_argument_buffer_info[group].dynamic_buffer_id = idx;
-        }
-    }
-
-    if (dynamic_offset.value.has_value()) {
-        for (auto val : tint::Split(*dynamic_offset.value, ",")) {
+    if (arg_buffers_dynamic_offsets.value.has_value()) {
+        for (auto val : tint::Split(*arg_buffers_dynamic_offsets.value, ",")) {
             auto parts = tint::Split(val, "=");
             if (parts.Length() != 2) {
-                std::cerr << "dynamic-offset values must be of the form GROUP.BINDING=OFFSET\n";
+                std::cerr << "argument-buffers-dynamic-offset values must be of the form "
+                             "GROUP.BINDING=INDEX\n";
                 return false;
             }
 
             auto bind_point = tint::Split(parts[0], ".");
             if (bind_point.Length() != 2) {
-                std::cerr << "dynamic-offset values must be of the form GROUP.BINDING=OFFSET\n";
+                std::cerr << "argument-buffers-dynamic-offset values must be of the form "
+                             "GROUP.BINDING=INDEX\n";
                 return false;
             }
             uint32_t group = 0;
@@ -1122,7 +1184,21 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
     gen_options.disable_robustness = !options.enable_robustness;
     gen_options.disable_workgroup_init = options.disable_workgroup_init;
     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
+    gen_options.extensions.use_float_controls2_32bit = options.use_float_controls2_32bit;
+    gen_options.extensions.use_float_controls2_16bit = options.use_float_controls2_16bit;
+    gen_options.extensions.use_float_controls_32bit = options.use_float_controls_32bit;
+    gen_options.extensions.use_float_controls_16bit = options.use_float_controls_16bit;
     gen_options.spirv_version = options.spirv_version;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+    gen_options.workarounds.polyfill_nested_aggregate_construct =
+        options.polyfill_nested_aggregate_construct;
+    gen_options.workarounds.polyfill_bool_vec_construct = options.polyfill_bool_vec_construct;
+    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
+    gen_options.workarounds.disguise_transpose_matrix_multiply =
+        options.disguise_transpose_matrix_multiply;
+    gen_options.workarounds.split_large_blocks = options.split_large_blocks;
+    gen_options.workarounds.split_entry_block_for_large_arrays =
+        options.split_entry_block_for_large_arrays;
 
     auto entry_point = inspector.GetEntryPoint(options.ep_name);
 
@@ -1157,6 +1233,11 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
         // any).
         gen_options.depth_range_offsets = {offset + 0, offset + 4};
         offset += 8;
+    }
+
+    if (options.split_large_blocks || options.split_entry_block_for_large_arrays) {
+        gen_options.non_constant_zero_offset = offset;
+        offset += 4;
     }
 
     gen_options.bindings =
@@ -1346,9 +1427,14 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
     gen_options.group_to_argument_buffer_info = options.group_to_argument_buffer_info;
     gen_options.array_length_from_constants = GenerateArrayLengthFromConstants(ir, options.ep_name);
     gen_options.extensions.enable_tensors = options.enable_tensors;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
 
     auto entry_point = inspector.GetEntryPoint(options.ep_name);
     gen_options.non_constant_zero_offset = tint::RoundUp(4U, entry_point.immediate_data_size);
+    if (gen_options.use_argument_buffers) {
+        gen_options.argument_buffers_dynamic_offsets_immediate_data_offset =
+            gen_options.non_constant_zero_offset + 4u;
+    }
 
     // Run SubstituteOverrides to replace override instructions with constants.
     // This needs to run after SingleEntryPoint which removes unused overrides.
@@ -1433,6 +1519,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
         options.hlsl_shader_model < kMinShaderModelForPackUnpack4x8InHLSL;
     gen_options.compiler = for_fxc ? tint::hlsl::writer::Options::Compiler::kFXC
                                    : tint::hlsl::writer::Options::Compiler::kDXC_2021;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
     gen_options.bindings = tint::GenerateBindings(ir, options.ep_name, false, false);
     gen_options.resource_table = tint::core::ir::transform::GenerateResourceTableConfig(
         ir, options.treat_samplers_as_filtering, options.treat_textures_as_unfilterable);
@@ -1566,6 +1653,10 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
     gen_options.entry_point_name = options.ep_name;
     gen_options.disable_robustness = !options.enable_robustness;
     gen_options.has_gl_ext_conservative_depth = options.glsl_has_conservative_depth;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
+    gen_options.workarounds.split_entry_block_for_large_arrays =
+        options.split_entry_block_for_large_arrays;
 
     // Run SubstituteOverrides to replace override instructions with constants.
     // This needs to run after SingleEntryPoint which removes unused overrides.
@@ -1590,6 +1681,10 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
     if (entry_point.frag_depth_used) {
         gen_options.depth_range_offsets = {offset + 0, offset + 4};
         offset += 8;
+    }
+    if (options.split_entry_block_for_large_arrays) {
+        gen_options.non_constant_zero_offset = offset;
+        offset += 4;
     }
 
     for (auto idx : options.bgra_swizzle) {

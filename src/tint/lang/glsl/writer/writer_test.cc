@@ -406,5 +406,453 @@ TEST_F(GlslWriterTest, ArrayLengthFromImmediateWithRemappedBinding) {
     EXPECT_THAT(output_.glsl, testing::Not(testing::HasSubstr(".length()")));
 }
 
+TEST_F(GlslWriterTest, InvariantVertexPosition) {
+    auto* func = b.Function("main", ty.vec4f(), core::ir::Function::PipelineStage::kVertex);
+    func->SetReturnBuiltin(core::BuiltinValue::kPosition);
+    func->SetReturnInvariant(true);
+    b.Append(func->Block(), [&] { b.Return(func, b.Zero<vec4<f32>>()); });
+
+    auto result = Generate();
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_EQ(output_.glsl, GlslHeader() + R"(
+invariant gl_Position;
+vec4 main_inner() {
+  return vec4(0.0f);
+}
+void main() {
+  vec4 v = main_inner();
+  gl_Position = vec4(v.x, -(v.y), ((2.0f * v.z) - v.w), v.w);
+  gl_PointSize = 1.0f;
+}
+)");
+}
+
+TEST_F(GlslWriterTest, InvariantVertexPositionDesktop) {
+    auto* func = b.Function("main", ty.vec4f(), core::ir::Function::PipelineStage::kVertex);
+    func->SetReturnBuiltin(core::BuiltinValue::kPosition);
+    func->SetReturnInvariant(true);
+    b.Append(func->Block(), [&] { b.Return(func, b.Zero<vec4<f32>>()); });
+
+    Options opts{};
+    opts.version = Version(Version::Standard::kDesktop, 4, 6);
+    auto result = Generate(opts);
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_EQ(output_.glsl, R"(#version 460
+
+invariant gl_Position;
+vec4 main_inner() {
+  return vec4(0.0f);
+}
+void main() {
+  vec4 v = main_inner();
+  gl_Position = vec4(v.x, -(v.y), ((2.0f * v.z) - v.w), v.w);
+  gl_PointSize = 1.0f;
+}
+)");
+}
+
+TEST_F(GlslWriterTest, InvariantFragmentPositionInput) {
+    auto* func = b.Function("main", ty.void_(), core::ir::Function::PipelineStage::kFragment);
+    auto* pos = b.FunctionParam("pos", ty.vec4f());
+    pos->SetBuiltin(core::BuiltinValue::kPosition);
+    pos->SetInvariant(true);
+    func->SetParams({pos});
+    b.Append(func->Block(), [&] {
+        b.Let("p", pos);
+        b.Return(func);
+    });
+
+    auto result = Generate();
+    ASSERT_EQ(result, Success) << result.Failure().reason << output_.glsl;
+    EXPECT_THAT(output_.glsl, testing::Not(testing::HasSubstr("invariant")));
+}
+
+class GlslWriterStorageKeyLengthTest : public GlslWriterTest {
+  protected:
+    void BuildStructArrayStorage(uint32_t levels, const core::type::Type* leaf) {
+        const core::type::Type* cur =
+            ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), leaf}});
+        for (uint32_t i = 1; i <= levels; ++i) {
+            cur = ty.Struct(mod.symbols.New("S" + std::to_string(i)),
+                            {{mod.symbols.New("m"), ty.array(cur, 1_u)}});
+        }
+        auto* var = b.Var("s", ty.ptr(storage, cur, core::Access::kRead));
+        var->SetBindingPoint(0, 0);
+        mod.root_block->Append(var);
+
+        auto* ep = b.ComputeFunction("main");
+        b.Append(ep->Block(), [&] {
+            Vector<core::ir::Value*, 16> indices;
+            for (uint32_t i = 0; i < levels; ++i) {
+                indices.Push(b.Constant(0_u));
+                indices.Push(b.Constant(0_u));
+            }
+            indices.Push(b.Constant(0_u));
+            b.Load(b.Access(ty.ptr(storage, leaf, core::Access::kRead), var, indices));
+            b.Return(ep);
+        });
+    }
+
+    void BuildPureStructStorage(uint32_t levels, const core::type::Type* leaf) {
+        const core::type::Type* cur =
+            ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), leaf}});
+        for (uint32_t i = 1; i <= levels; ++i) {
+            cur =
+                ty.Struct(mod.symbols.New("S" + std::to_string(i)), {{mod.symbols.New("m"), cur}});
+        }
+        auto* var = b.Var("s", ty.ptr(storage, cur, core::Access::kRead));
+        var->SetBindingPoint(0, 0);
+        mod.root_block->Append(var);
+
+        auto* ep = b.ComputeFunction("main");
+        b.Append(ep->Block(), [&] {
+            Vector<core::ir::Value*, 16> indices;
+            for (uint32_t i = 0; i <= levels; ++i) {
+                indices.Push(b.Constant(0_u));
+            }
+            b.Load(b.Access(ty.ptr(storage, leaf, core::Access::kRead), var, indices));
+            b.Return(ep);
+        });
+    }
+};
+
+// Wrapped root (11) + 4 structs (8) + 3 arrays (12) = 31 <= 31.
+TEST_F(GlslWriterStorageKeyLengthTest, StructArray_KeyLen31_Pass) {
+    BuildStructArrayStorage(3, ty.vec4f());
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+}
+
+// Wrapped root (11) + 5 structs (10) + 4 arrays (16) = 37 > 31.
+TEST_F(GlslWriterStorageKeyLengthTest, StructArray_KeyLen37_Fail) {
+    BuildStructArrayStorage(4, ty.vec4f());
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr(
+                    "storage buffer type has estimated member key length of 37, maximum is 31"));
+}
+
+// Allowed when the workaround is disabled.
+TEST_F(GlslWriterStorageKeyLengthTest, StructArray_KeyLen37_Disabled_Pass) {
+    BuildStructArrayStorage(4, ty.vec4f());
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = false;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+}
+
+// Wrapped root (11) + 10 pure structs (20) = 31 <= 31.
+TEST_F(GlslWriterStorageKeyLengthTest, PureStructs_KeyLen31_Pass) {
+    BuildPureStructStorage(9, ty.f32());
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+}
+
+// Wrapped root (11) + 11 pure structs (22) = 33 > 31.
+TEST_F(GlslWriterStorageKeyLengthTest, PureStructs_KeyLen33_Fail) {
+    BuildPureStructStorage(10, ty.f32());
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr(
+                    "storage buffer type has estimated member key length of 33, maximum is 31"));
+}
+
+// Two-digit member index pushes a depth-7 struct/array chain over 31 bytes:
+// Wrapped root (11) + ".10" (3) + 3 arrays (12) + 3 single-digit members (6) = 32 > 31.
+TEST_F(GlslWriterStorageKeyLengthTest, WideStruct_KeyLen32_Fail) {
+    const core::type::Type* cur =
+        ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), ty.f32()}});
+    for (uint32_t i = 1; i <= 2; ++i) {
+        cur = ty.Struct(mod.symbols.New("S" + std::to_string(i)),
+                        {{mod.symbols.New("m"), ty.array(cur, 1_u)}});
+    }
+    Vector<core::type::Manager::StructMemberDesc, 11> members;
+    for (uint32_t i = 0; i < 10; ++i) {
+        members.Push({mod.symbols.New("p" + std::to_string(i)), ty.f32()});
+    }
+    members.Push({mod.symbols.New("m"), ty.array(cur, 1_u)});
+    auto* top = ty.Struct(mod.symbols.New("S3"), std::move(members));
+
+    auto* var = b.Var("s", ty.ptr(storage, top, core::Access::kRead));
+    var->SetBindingPoint(0, 0);
+    mod.root_block->Append(var);
+
+    auto* ep = b.ComputeFunction("main");
+    b.Append(ep->Block(), [&] {
+        b.Load(b.Access(ty.ptr(storage, ty.f32(), core::Access::kRead), var, 10_u, 0_u, 0_u, 0_u,
+                        0_u, 0_u, 0_u));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr(
+                    "storage buffer type has estimated member key length of 32, maximum is 31"));
+}
+
+// Explicit padding before a member increases its upper-bound GLSL struct member index:
+// Offset 640 leaves a 636-byte gap (at most 318 2-byte padding members), placing `m` at upper-bound
+// index 319 (".319" = 4 bytes): 11 + 4 + 12 + 6 = 33 > 31.
+TEST_F(GlslWriterStorageKeyLengthTest, StructPadding_IncreasesMemberIndex_Fail) {
+    const core::type::Type* cur =
+        ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), ty.f32()}});
+    for (uint32_t i = 1; i <= 2; ++i) {
+        cur = ty.Struct(mod.symbols.New("S" + std::to_string(i)),
+                        {{mod.symbols.New("m"), ty.array(cur, 1_u)}});
+    }
+    auto* arr_ty = ty.array(cur, 1_u);
+    auto* top = ty.Get<core::type::Struct>(
+        mod.symbols.New("S3"),
+        tint::Vector{
+            ty.Get<core::type::StructMember>(mod.symbols.New("p0"), ty.f32(), 0u, 0u, 4u, 4u,
+                                             core::IOAttributes{}),
+            ty.Get<core::type::StructMember>(mod.symbols.New("m"), arr_ty, 1u, 640u, 4u, 4u,
+                                             core::IOAttributes{}),
+        },
+        644u);
+
+    auto* var = b.Var("s", ty.ptr(storage, top, core::Access::kRead));
+    var->SetBindingPoint(0, 0);
+    mod.root_block->Append(var);
+
+    auto* ep = b.ComputeFunction("main");
+    b.Append(ep->Block(), [&] {
+        b.Load(b.Access(ty.ptr(storage, ty.f32(), core::Access::kRead), var, 1_u, 0_u, 0_u, 0_u,
+                        0_u, 0_u, 0_u));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr(
+                    "storage buffer type has estimated member key length of 33, maximum is 31"));
+}
+
+// Wrapped root (11) + 9 pure structs (18) + mat4x4f (4) = 33 > 31.
+TEST_F(GlslWriterStorageKeyLengthTest, MatrixLeaf_KeyLen33_Fail) {
+    BuildPureStructStorage(8, ty.mat4x4<f32>());
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr(
+                    "storage buffer type has estimated member key length of 33, maximum is 31"));
+}
+
+// Runtime-sized array at top level is wrapped by BlockDecoratedStructs:
+// Wrapped root (11) + runtime array (4) + S3 suffix (20) = 35 > 31.
+TEST_F(GlslWriterStorageKeyLengthTest, RuntimeSizedArray_KeyLen35_Fail) {
+    const core::type::Type* cur =
+        ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), ty.vec4f()}});
+    for (uint32_t i = 1; i <= 3; ++i) {
+        cur = ty.Struct(mod.symbols.New("S" + std::to_string(i)),
+                        {{mod.symbols.New("m"), ty.array(cur, 1_u)}});
+    }
+    auto* var = b.Var("s", ty.ptr(storage, ty.runtime_array(cur), core::Access::kRead));
+    var->SetBindingPoint(0, 0);
+    mod.root_block->Append(var);
+
+    auto* ep = b.ComputeFunction("main");
+    b.Append(ep->Block(), [&] {
+        b.Load(b.Access(ty.ptr(storage, ty.vec4f(), core::Access::kRead), var, 0_u, 0_u, 0_u, 0_u,
+                        0_u, 0_u, 0_u, 0_u));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_THAT(result.Failure().reason,
+                testing::HasSubstr(
+                    "storage buffer type has estimated member key length of 35, maximum is 31"));
+}
+
+// Runtime-sized struct at top level is not wrapped by BlockDecoratedStructs (root = 9):
+// Unwrapped root (9) + Root.m (2) + 10 pure structs (20) = 31 <= 31.
+TEST_F(GlslWriterStorageKeyLengthTest, RuntimeSizedStruct_Unwrapped_KeyLen31_Pass) {
+    const core::type::Type* cur =
+        ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), ty.f32()}});
+    for (uint32_t i = 1; i <= 9; ++i) {
+        cur = ty.Struct(mod.symbols.New("S" + std::to_string(i)), {{mod.symbols.New("m"), cur}});
+    }
+    auto* root = ty.Struct(mod.symbols.New("Root"),
+                           {
+                               {mod.symbols.New("m"), cur},
+                               {mod.symbols.New("tail"), ty.runtime_array(ty.f32())},
+                           });
+    auto* var = b.Var("s", ty.ptr(storage, root, core::Access::kRead));
+    var->SetBindingPoint(0, 0);
+    mod.root_block->Append(var);
+
+    auto* ep = b.ComputeFunction("main");
+    b.Append(ep->Block(), [&] {
+        Vector<core::ir::Value*, 16> indices;
+        for (uint32_t i = 0; i <= 10; ++i) {
+            indices.Push(b.Constant(0_u));
+        }
+        b.Load(b.Access(ty.ptr(storage, ty.f32(), core::Access::kRead), var, indices));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+}
+
+// Non-storage address spaces are not affected.
+TEST_F(GlslWriterStorageKeyLengthTest, NonStorageUnaffected) {
+    const core::type::Type* cur =
+        ty.Struct(mod.symbols.New("S0"), {{mod.symbols.New("v"), ty.vec4f()}});
+    for (uint32_t i = 1; i <= 10; ++i) {
+        cur = ty.Struct(mod.symbols.New("S" + std::to_string(i)),
+                        {{mod.symbols.New("m"), ty.array(cur, 1_u)}});
+    }
+    auto* wg_var = b.Var("w", ty.ptr(workgroup, cur, core::Access::kReadWrite));
+    auto* priv_var = b.Var("p", ty.ptr(private_, cur, core::Access::kReadWrite));
+    auto* uni_var = b.Var("u", ty.ptr(uniform, cur, core::Access::kRead));
+    uni_var->SetBindingPoint(0, 0);
+    mod.root_block->Append(wg_var);
+    mod.root_block->Append(priv_var);
+    mod.root_block->Append(uni_var);
+
+    auto* ep = b.ComputeFunction("main");
+    b.Append(ep->Block(), [&] {
+        Vector<core::ir::Value*, 24> indices;
+        for (uint32_t i = 0; i < 10; ++i) {
+            indices.Push(b.Constant(0_u));
+            indices.Push(b.Constant(0_u));
+        }
+        indices.Push(b.Constant(0_u));
+        auto* u_val =
+            b.Load(b.Access(ty.ptr(uniform, ty.vec4f(), core::Access::kRead), uni_var, indices));
+        b.Store(b.Access(ty.ptr(workgroup, ty.vec4f(), core::Access::kReadWrite), wg_var, indices),
+                u_val);
+        b.Store(b.Access(ty.ptr(private_, ty.vec4f(), core::Access::kReadWrite), priv_var, indices),
+                u_val);
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.limit_storage_buffer_key_length = true;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+}
+
+TEST_F(GlslWriterTest, GuardControlFlowConditions_IfBreakIfSwitch) {
+    auto* user_imm = b.Var("user_imm", ty.ptr<immediate, u32, read>());
+    mod.root_block->Append(user_imm);
+
+    auto* helper = b.Function("helper", ty.u32());
+    auto* cond = b.FunctionParam<bool>("cond");
+    auto* sel_u = b.FunctionParam<u32>("sel_u");
+    auto* sel_i = b.FunctionParam<i32>("sel_i");
+    helper->SetParams({cond, sel_u, sel_i});
+    b.Append(helper->Block(), [&] {
+        auto* i = b.If(cond);
+        b.Append(i->True(), [&] { b.Return(helper, b.Load(user_imm)); });
+
+        auto* s_u = b.Switch(sel_u);
+        auto* def_u = b.DefaultCase(s_u);
+        b.Append(def_u, [&] { b.ExitSwitch(s_u); });
+
+        auto* s_i = b.Switch(sel_i);
+        auto* def_i = b.DefaultCase(s_i);
+        b.Append(def_i, [&] { b.ExitSwitch(s_i); });
+
+        auto* loop = b.Loop();
+        b.Append(loop->Body(), [&] {
+            b.Continue(loop);
+            b.Append(loop->Continuing(), [&] { b.BreakIf(loop, cond); });
+        });
+
+        b.Return(helper, 0_u);
+    });
+
+    auto* ep = b.ComputeFunction("main", 1_u, 1_u, 1_u);
+    b.Append(ep->Block(), [&] {
+        b.Let("res", b.Call(helper, true, 1_u, 2_i));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.guard_control_flow_conditions = true;
+    options.non_constant_zero_offset = 4u;
+    options.minimum_immediate_size = 8u;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+    EXPECT_THAT(output_.glsl, testing::HasSubstr("uniform uint tint_immediates[2];"));
+    EXPECT_THAT(output_.glsl, testing::HasSubstr("(cond != (v != 0u))"));
+    EXPECT_THAT(output_.glsl, testing::HasSubstr("switch((sel_u ^ v))"));
+    EXPECT_THAT(output_.glsl, testing::HasSubstr("switch((sel_i ^ int(v)))"));
+}
+
+TEST_F(GlslWriterTest, GuardControlFlowConditions_DoesNotGuardDecomposeAccessLoop) {
+    auto* arr_ty = ty.array<vec4<u32>, 4>();
+    auto* u = b.Var("u", ty.ptr<uniform>(arr_ty));
+    u->SetBindingPoint(0, 0);
+    mod.root_block->Append(u);
+
+    auto* s = b.Var("s", ty.ptr<storage, read_write>(arr_ty));
+    s->SetBindingPoint(0, 1);
+    mod.root_block->Append(s);
+
+    auto* ep = b.ComputeFunction("main", 1_u, 1_u, 1_u);
+    b.Append(ep->Block(), [&] {
+        b.Store(s, b.Load(u));
+        b.Return(ep);
+    });
+
+    Options options;
+    options.workarounds.guard_control_flow_conditions = true;
+    options.non_constant_zero_offset = 0u;
+    options.minimum_immediate_size = 4u;
+    auto result = Generate(options);
+    ASSERT_EQ(result, Success) << result.Failure().reason;
+    EXPECT_EQ(output_.glsl.find("!= ("), std::string::npos) << output_.glsl;
+}
+
+TEST_F(GlslWriterTest, GuardControlFlowConditions_MissingOffsetFails) {
+    auto* ep = b.ComputeFunction("main", 1_u, 1_u, 1_u);
+    b.Append(ep->Block(), [&] { b.Return(ep); });
+
+    Options options;
+    options.workarounds.guard_control_flow_conditions = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason,
+              "guard_control_flow_conditions requires non_constant_zero_offset");
+}
+
+TEST_F(GlslWriterTest, SplitEntryBlockForLargeArrays_MissingOffsetFails) {
+    auto* ep = b.ComputeFunction("main");
+    b.Append(ep->Block(), [&] { b.Return(ep); });
+
+    Options options;
+    options.workarounds.split_entry_block_for_large_arrays = true;
+    auto result = Generate(options);
+    ASSERT_NE(result, Success);
+    EXPECT_EQ(result.Failure().reason,
+              "split_entry_block_for_large_arrays requires non_constant_zero_offset");
+}
+
 }  // namespace
 }  // namespace tint::glsl::writer

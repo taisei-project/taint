@@ -51,7 +51,6 @@ TINT_BEGIN_DISABLE_WARNING(SIGN_CONVERSION);
 TINT_BEGIN_DISABLE_WARNING(WEAK_VTABLES);
 TINT_BEGIN_DISABLE_WARNING(UNSAFE_BUFFER_USAGE);
 TINT_BEGIN_DISABLE_WARNING(LIFETIME_SAFETY_INVALIDATION);
-#include "source/opcode.h"
 #include "source/opt/build_module.h"
 #include "source/opt/resolve_binding_conflicts_pass.h"
 #include "source/opt/split_combined_image_sampler_pass.h"
@@ -65,6 +64,7 @@ TINT_END_DISABLE_WARNING(NEWLINE_EOF);
 #include "src/tint/lang/core/ir/builder.h"
 #include "src/tint/lang/core/ir/module.h"
 #include "src/tint/lang/core/ir/referenced_module_vars.h"
+#include "src/tint/lang/core/ir/validator/validate.h"
 #include "src/tint/lang/core/type/builtin_structs.h"
 #include "src/tint/lang/spirv/builtin_fn.h"
 #include "src/tint/lang/spirv/ir/builtin_call.h"
@@ -231,6 +231,7 @@ class Parser {
 
         // Set properties that are supported by the SPIR-V parser.
         ir_.properties.Add(core::ir::Property::kAllowLocationForNumericComposites);
+        ir_.properties.Add(core::ir::Property::kAllowMissingVertexPosition);
         ir_.properties.Add(core::ir::Property::kAllowMultipleEntryPoints);
         ir_.properties.Add(core::ir::Property::kAllowNonCoreTypes);
         ir_.properties.Add(core::ir::Property::kAllowOverrides);
@@ -258,6 +259,10 @@ class Parser {
         RemapSamplers();
         RemapBufferBlockAddressSpace();
         AddRefToOutputsIfNeeded();
+
+        ir_.dump_ir_when_validating = options_.dump_ir_when_validating;
+        ir_.enable_validation_asserts = options_.enable_validation_asserts;
+        TINT_CHECK_RESULT(core::ir::Validate(ir_, "after spirv::Parse"));
 
         return std::move(ir_);
     }
@@ -2067,6 +2072,16 @@ class Parser {
     /// @param dst the Tint IR block to append to
     /// @param src the SPIR-V block to emit
     Result<SuccessType> EmitBlock(core::ir::Block* dst, spvtools::opt::BasicBlock& src) {
+        // SPIR-V does not require SSA dominance in unreachable blocks.
+        if (!spirv_context_->IsReachable(src)) {
+            // Continuing blocks end in next_iteration or break_if, added in EmitContinueBlock.
+            auto* parent_loop = dst->Parent() ? dst->Parent()->As<core::ir::Loop>() : nullptr;
+            if (!parent_loop || parent_loop->Continuing() != dst) {
+                dst->Append(b_.Unreachable());
+            }
+            return Success;
+        }
+
         TINT_SCOPED_ASSIGNMENT(current_block_, dst);
 
         // Register the merge if this is a header block
@@ -2990,20 +3005,32 @@ class Parser {
         core::ir::If* if_;
     };
 
+    struct PhiEdge {
+        uint32_t value_id;
+        uint32_t blk_id;
+    };
+
+    // Collect the incoming edges of an OpPhi whose predecessor blocks are reachable.
+    // SPIR-V does not require dominance for OpPhi operands from unreachable blocks.
+    Vector<PhiEdge, 4> ReachablePhiEdges(const spvtools::opt::Instruction& inst) {
+        Vector<PhiEdge, 4> edges;
+        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
+            auto value_id = inst.GetSingleWordInOperand(i);
+            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+            if (!spirv_context_->IsReachable(*spirv_context_->get_instr_block(blk_id))) {
+                continue;
+            }
+            edges.Push({value_id, blk_id});
+        }
+        return edges;
+    }
+
     void EmitPhi(spvtools::opt::Instruction& inst) {
-        auto num_ops = inst.NumInOperands();
+        auto edges = ReachablePhiEdges(inst);
 
-        // If there are no operands, then the phi is in a unreachable block, ignore it.
-        if (num_ops == 0) {
-            return;
-        }
-
-        // If there are only 2 arguments, that means we came directly from a block, so just emit the
-        // value directly.
-        if (num_ops == 2) {
-            AddValue(inst.result_id(), Value(inst.GetSingleWordInOperand(0)));
-            return;
-        }
+        // EmitBlock skips unreachable blocks, and every reachable non-entry block has a reachable
+        // predecessor.
+        TINT_ASSERT(!edges.IsEmpty());
 
         auto* phi_containing_spirv_block = spirv_context_->get_instr_block(&inst);
         auto iter = spirv_merge_id_to_header_id_.find(phi_containing_spirv_block->id());
@@ -3014,27 +3041,37 @@ class Parser {
             auto* parent_blk = spirv_context_->get_instr_block(parent_blk_id);
 
             if (parent_blk->terminator()->opcode() == spv::Op::OpSwitch) {
-                EmitPhiInSwitchMerge(inst, parent_blk_id);
+                EmitPhiInSwitchMerge(inst, parent_blk_id, edges);
                 return;
             }
             if (!parent_blk->IsLoopHeader()) {
-                EmitPhiInIfMerge(inst, parent_blk_id);
+                if (edges.Length() == 1) {
+                    AddValue(inst.result_id(), Value(edges[0].value_id));
+                    return;
+                }
+                EmitPhiInIfMerge(inst, parent_blk_id, edges);
                 return;
             }
+        } else if (edges.Length() == 1 &&
+                   spirv_context_->GetStructuredCFGAnalysis()->ContainingLoop(
+                       phi_containing_spirv_block->id()) == 0) {
+            // A non-merge block outside any loop has a single reachable incoming edge.
+            AddValue(inst.result_id(), Value(edges[0].value_id));
+            return;
         }
 
         // At this point, we must be dealing with an OpPhi in some kind of loop context, the loop
         // header, loop continuing or loop merge construct.
-        EmitPhiInLoop(inst);
+        EmitPhiInLoop(inst, edges);
     }
 
-    void EmitPhiInLoop(spvtools::opt::Instruction& inst) {
+    void EmitPhiInLoop(spvtools::opt::Instruction& inst, const Vector<PhiEdge, 4>& edges) {
         auto* phi_containing_spirv_block = spirv_context_->get_instr_block(&inst);
 
         auto iter = spirv_merge_id_to_header_id_.find(phi_containing_spirv_block->id());
         // We're in the merge block for the loop
         if (iter != spirv_merge_id_to_header_id_.end()) {
-            EmitPhiInLoopMerge(inst);
+            EmitPhiInLoopMerge(inst, edges);
             return;
         }
 
@@ -3042,7 +3079,11 @@ class Parser {
         // receive values from the parent block, in which case we need to push them through the
         // initializer, or from the continuing block, which we will not have emitted yet.
         if (phi_containing_spirv_block->IsLoopHeader()) {
-            EmitPhiInLoopHeader(inst, phi_containing_spirv_block);
+            if (edges.Length() == 1) {
+                AddValue(inst.result_id(), Value(edges[0].value_id));
+                return;
+            }
+            EmitPhiInLoopHeader(inst, phi_containing_spirv_block, edges);
             return;
         }
 
@@ -3054,16 +3095,19 @@ class Parser {
         auto* loop_merge_inst = loop_header_block->GetLoopMergeInst();
         auto continue_id = loop_merge_inst->GetSingleWordInOperand(1);
 
-        // If the spirv-id to block table contains an entry for the continue id then we must have
-        // started emitting the continue.
-        bool has_continue_emitted = spirv_id_to_block_.contains(continue_id);
-        if (!has_continue_emitted) {
-            EmitPhiInLoopBody(inst, loop_merge_inst);
+        // Only the continue target block itself uses EmitPhiInLoopContinue; sub-blocks of the
+        // continuing construct are single-entry and alias below.
+        if (phi_containing_spirv_block->id() == continue_id) {
+            EmitPhiInLoopContinue(inst, edges);
             return;
         }
 
-        // The OpPhi is in the continue block of the loop.
-        EmitPhiInLoopContinue(inst);
+        if (edges.Length() == 1) {
+            AddValue(inst.result_id(), Value(edges[0].value_id));
+            return;
+        }
+
+        EmitPhiInLoopBody(inst, loop_merge_inst, edges);
     }
 
     void AddOperandToTerminator(core::ir::Terminator* term, uint32_t id) {
@@ -3112,7 +3156,34 @@ class Parser {
         });
     }
 
-    void EmitPhiInLoopMerge(spvtools::opt::Instruction& inst) {
+    // If @p src_blk_id ends in OpBranchConditional and has an entry in branch_conditional_to_if_,
+    // return the terminator of the arm targeting @p dst_blk_id. Using the IR block's terminator
+    // directly cannot distinguish the true/false arms from the merge block emitted after the if.
+    core::ir::Terminator* BranchConditionalTerminator(uint32_t src_blk_id, uint32_t dst_blk_id) {
+        const auto& bb = current_spirv_function_->FindBlock(src_blk_id);
+        auto* terminator = (*bb).terminator();
+        if (terminator->opcode() != spv::Op::OpBranchConditional) {
+            return nullptr;
+        }
+
+        auto iter = branch_conditional_to_if_.find(terminator);
+        if (iter == branch_conditional_to_if_.end()) {
+            return nullptr;
+        }
+
+        uint32_t true_id = terminator->GetSingleWordInOperand(1);
+        uint32_t false_id = terminator->GetSingleWordInOperand(2);
+        auto* if_ = iter->second;
+        if (true_id == dst_blk_id) {
+            return if_->True()->Terminator();
+        }
+        if (false_id == dst_blk_id) {
+            return if_->False()->Terminator();
+        }
+        return nullptr;
+    }
+
+    void EmitPhiInLoopMerge(spvtools::opt::Instruction& inst, const Vector<PhiEdge, 4>& edges) {
         // All of the source blocks should exist as they will either be the loop header, if we
         // happened to jump out early, the body if we break or the continuing if we break-if.
         auto* type = Type(inst.type_id());
@@ -3128,32 +3199,11 @@ class Parser {
 
         // The only way into the continue should be through `continue` calls out of the loop body,
         // which should all exist at this point as we emit the body first.
-        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
-            auto value_id = inst.GetSingleWordInOperand(i);
-            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+        for (const auto& edge : edges) {
+            auto value_id = edge.value_id;
+            auto blk_id = edge.blk_id;
 
-            core::ir::Terminator* term = nullptr;
-
-            // If the basic block ends in a branch conditional, then we really need to update the
-            // branch which goes to the current block, not the terminator of the block we emitted
-            // into. This difference is because the merge block will _also_ end up in the same IR
-            // block and we can't tell the difference if we just get the terminator.
-            const auto& bb = current_spirv_function_->FindBlock(blk_id);
-            auto* terminator = (*bb).terminator();
-            if (terminator->opcode() == spv::Op::OpBranchConditional) {
-                uint32_t true_id = terminator->GetSingleWordInOperand(1);
-                uint32_t false_id = terminator->GetSingleWordInOperand(2);
-
-                auto iter = branch_conditional_to_if_.find(terminator);
-                if (iter != branch_conditional_to_if_.end()) {
-                    auto* if_ = iter->second;
-                    if (true_id == phi_blk_id) {
-                        term = if_->True()->Terminator();
-                    } else if (false_id == phi_blk_id) {
-                        term = if_->False()->Terminator();
-                    }
-                }
-            }
+            core::ir::Terminator* term = BranchConditionalTerminator(blk_id, phi_blk_id);
 
             if (term == nullptr) {
                 auto value_blk_iter = spirv_id_to_block_.find(blk_id);
@@ -3205,10 +3255,11 @@ class Parser {
         }
     }
 
-    void EmitPhiInLoopContinue(spvtools::opt::Instruction& inst) {
+    void EmitPhiInLoopContinue(spvtools::opt::Instruction& inst, const Vector<PhiEdge, 4>& edges) {
         auto* type = Type(inst.type_id());
 
         auto* phi_spirv_block = spirv_context_->get_instr_block(&inst);
+        auto phi_blk_id = phi_spirv_block->id();
 
         // The continue target is a walk stop block
         auto* loop = StopWalkingAt(phi_spirv_block->id())->As<core::ir::Loop>();
@@ -3218,13 +3269,17 @@ class Parser {
 
         // The only way into the continue should be through `continue` calls out of the loop body,
         // which should all exist at this point as we emit the body first.
-        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
-            auto value_id = inst.GetSingleWordInOperand(i);
-            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+        for (const auto& edge : edges) {
+            auto value_id = edge.value_id;
+            auto blk_id = edge.blk_id;
 
-            auto value_blk_iter = spirv_id_to_block_.find(blk_id);
-            auto* value_ir_blk = value_blk_iter->second;
-            auto* term = value_ir_blk->Terminator();
+            core::ir::Terminator* term = BranchConditionalTerminator(blk_id, phi_blk_id);
+
+            if (term == nullptr) {
+                auto value_blk_iter = spirv_id_to_block_.find(blk_id);
+                auto* value_ir_blk = value_blk_iter->second;
+                term = value_ir_blk->Terminator();
+            }
 
             if (term->Is<core::ir::Unreachable>()) {
                 default_value = value_id;
@@ -3259,7 +3314,8 @@ class Parser {
     }
 
     void EmitPhiInLoopBody(spvtools::opt::Instruction& inst,
-                           spvtools::opt::Instruction* loop_merge_inst) {
+                           spvtools::opt::Instruction* loop_merge_inst,
+                           const Vector<PhiEdge, 4>& edges) {
         auto continue_id = loop_merge_inst->GetSingleWordInOperand(1);
 
         auto* loop_header_block = spirv_context_->get_instr_block(loop_merge_inst);
@@ -3274,9 +3330,9 @@ class Parser {
         // to have come from the loop header which is where the continue target will loop back too,
         // not the body label directly.
         std::optional<core::ir::Value*> value = std::nullopt;
-        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
-            auto value_id = inst.GetSingleWordInOperand(i);
-            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+        for (const auto& edge : edges) {
+            auto value_id = edge.value_id;
+            auto blk_id = edge.blk_id;
 
             if (blk_id != loop_header_block->id()) {
                 continue;
@@ -3289,10 +3345,11 @@ class Parser {
     }
 
     void EmitPhiInLoopHeader(spvtools::opt::Instruction& inst,
-                             spvtools::opt::BasicBlock* loop_header) {
+                             spvtools::opt::BasicBlock* loop_header,
+                             const Vector<PhiEdge, 4>& edges) {
         // Incoming branches should be from the parent block into the loop, and from the loop
         // continuing back into the header, each with a block_id and a value_id.
-        TINT_ASSERT(inst.NumInOperands() == 4);
+        TINT_ASSERT(edges.Length() == 2);
 
         auto* type = Type(inst.type_id());
 
@@ -3305,9 +3362,9 @@ class Parser {
         auto* loop = StopWalkingAt(phi_spirv_block->id())->As<core::ir::Loop>();
         TINT_ASSERT(loop);
 
-        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
-            auto value_id = inst.GetSingleWordInOperand(i);
-            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+        for (const auto& edge : edges) {
+            auto value_id = edge.value_id;
+            auto blk_id = edge.blk_id;
 
             if (block_phi_values_.contains(blk_id)) {
                 block_phi_values_[blk_id].push_back(value_id);
@@ -3369,14 +3426,16 @@ class Parser {
     }
 
     // Emit an OpPhi which is inside the merge block for a if.
-    void EmitPhiInIfMerge(spvtools::opt::Instruction& inst, uint32_t header_id) {
+    void EmitPhiInIfMerge(spvtools::opt::Instruction& inst,
+                          uint32_t header_id,
+                          const Vector<PhiEdge, 4>& edges) {
         auto* type = Type(inst.type_id());
         core::ir::If* ctrl = nullptr;
         std::optional<core::ir::Value*> value_for_default_block = std::nullopt;
 
-        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
-            auto value_id = inst.GetSingleWordInOperand(i);
-            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+        for (const auto& edge : edges) {
+            auto value_id = edge.value_id;
+            auto blk_id = edge.blk_id;
 
             auto value_blk_iter = spirv_id_to_block_.find(blk_id);
             auto* value_ir_blk = value_blk_iter->second;
@@ -3433,7 +3492,9 @@ class Parser {
     }
 
     // Emit an OpPhi which is inside the merge block for a switch.
-    void EmitPhiInSwitchMerge(spvtools::opt::Instruction& inst, uint32_t header_id) {
+    void EmitPhiInSwitchMerge(spvtools::opt::Instruction& inst,
+                              uint32_t header_id,
+                              const Vector<PhiEdge, 4>& edges) {
         auto* type = Type(inst.type_id());
 
         core::ir::Switch* ctrl = nullptr;
@@ -3441,32 +3502,11 @@ class Parser {
 
         auto phi_blk_id = spirv_context_->get_instr_block(&inst)->id();
 
-        for (uint32_t i = 0; i < inst.NumInOperands(); i += 2) {
-            auto value_id = inst.GetSingleWordInOperand(i);
-            auto blk_id = inst.GetSingleWordInOperand(i + 1);
+        for (const auto& edge : edges) {
+            auto value_id = edge.value_id;
+            auto blk_id = edge.blk_id;
 
-            core::ir::Terminator* term = nullptr;
-
-            // If the basic block ends in a branch conditional, then we really need to update the
-            // branch which goes to the current block, not the terminator of the block we emitted
-            // into. This difference is because the merge block will _also_ end up in the same IR
-            // block and we can't tell the difference if we just get the terminator.
-            const auto& bb = current_spirv_function_->FindBlock(blk_id);
-            auto* terminator = (*bb).terminator();
-            if (terminator->opcode() == spv::Op::OpBranchConditional) {
-                uint32_t true_id = terminator->GetSingleWordInOperand(1);
-                uint32_t false_id = terminator->GetSingleWordInOperand(2);
-
-                auto iter = branch_conditional_to_if_.find(terminator);
-                TINT_ASSERT(iter != branch_conditional_to_if_.end());
-
-                auto* if_ = iter->second;
-                if (true_id == phi_blk_id) {
-                    term = if_->True()->Terminator();
-                } else if (false_id == phi_blk_id) {
-                    term = if_->False()->Terminator();
-                }
-            }
+            core::ir::Terminator* term = BranchConditionalTerminator(blk_id, phi_blk_id);
 
             if (term == nullptr) {
                 auto value_blk_iter = spirv_id_to_block_.find(blk_id);
@@ -3523,11 +3563,12 @@ class Parser {
 
     void EmitImage(const spvtools::opt::Instruction& inst) {
         auto* si = Value(inst.GetSingleWordInOperand(0));
+        auto* img_type = si->Type()->As<spirv::type::SampledImage>()->Image();
+        // Use `si`'s image type instead of `inst.type_id()`, whose Depth may differ after
+        // `EmitSampledImage` normalizes it to the input image's type.
         Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
-                 Type(inst.type_id()), spirv::BuiltinFn::kOpImage,
-                 Vector<core::ir::TemplateParameter, 1>{
-                     si->Type()->As<spirv::type::SampledImage>()->Image()},
-                 Args(inst, 2)),
+                 img_type, spirv::BuiltinFn::kOpImage,
+                 Vector<core::ir::TemplateParameter, 1>{img_type}, Args(inst, 2)),
              inst.result_id());
     }
 
@@ -3537,9 +3578,11 @@ class Parser {
         TINT_ASSERT(img_type);
         TINT_ASSERT(img_type->GetMultisampled() != type::Multisampled::kMultisampled)
             << "Creating an OpTypeSampledImage from a multisampled image is not supported";
+        // OpSampledImage allows the result's image type to have a different Depth than `img_type`:
+        // https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html#OpSampledImage
         Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
-                 Type(inst.type_id()), spirv::BuiltinFn::kOpSampledImage,
-                 Vector<core::ir::TemplateParameter, 1>{tex->Type()}, Args(inst, 2)),
+                 ty_.Get<type::SampledImage>(img_type), spirv::BuiltinFn::kOpSampledImage,
+                 Vector<core::ir::TemplateParameter, 1>{img_type}, Args(inst, 2)),
              inst.result_id());
     }
 
@@ -3599,7 +3642,7 @@ class Parser {
         // textures can only be read with textureLoad or textureGather.
         const core::type::Type* elem = Type(inst.type_id())->DeepestElement();
         if (!elem->Is<core::type::F32>()) {
-            return Failure("Op" + std::string(spvOpcodeString(inst.opcode())) +
+            return Failure(std::string(spv::OpToString(inst.opcode())) +
                            " on a texture with sampled type " + elem->FriendlyName() +
                            " is not supported");
         }
@@ -3760,8 +3803,11 @@ class Parser {
             return Failure("control barrier semantics requires acquire and release");
         }
 
-        if (memory != dawn::to_underlying(spv::Scope::Workgroup)) {
-            return Failure("control barrier requires workgroup memory scope");
+        // Subgroup memory scope is narrower than Workgroup and is safely strengthened to Workgroup.
+        if (memory != dawn::to_underlying(spv::Scope::Workgroup) &&
+            memory != dawn::to_underlying(spv::Scope::Subgroup)) {
+            return Failure("unsupported control barrier memory scope: " +
+                           std::string(spv::ScopeToString(spv::Scope(memory))));
         }
 
         if (semantics & dawn::to_underlying(spv::MemorySemanticsMask::WorkgroupMemory)) {

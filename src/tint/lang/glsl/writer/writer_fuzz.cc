@@ -54,6 +54,11 @@ struct FuzzedOptions {
     bool has_gl_ext_conservative_depth;
     bool hoist_constant_array_initializers;
     bool polyfill_pack_unpack_4x8_norm;
+    bool polyfill_bool_vec_dynamic_load;
+    bool limit_storage_buffer_key_length;
+    bool polyfill_pow;
+    bool guard_control_flow_conditions;
+    bool split_entry_block_for_large_arrays;
 
     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
     TINT_REFLECT(FuzzedOptions,
@@ -67,7 +72,12 @@ struct FuzzedOptions {
                  substitute_overrides_config,
                  has_gl_ext_conservative_depth,
                  hoist_constant_array_initializers,
-                 polyfill_pack_unpack_4x8_norm);
+                 polyfill_pack_unpack_4x8_norm,
+                 polyfill_bool_vec_dynamic_load,
+                 limit_storage_buffer_key_length,
+                 polyfill_pow,
+                 guard_control_flow_conditions,
+                 split_entry_block_for_large_arrays);
     TINT_REFLECT_HASH_CODE(FuzzedOptions);
 };
 
@@ -115,6 +125,15 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
         fuzzed_options.hoist_constant_array_initializers;
     options.workarounds.polyfill_pack_unpack_4x8_norm =
         fuzzed_options.polyfill_pack_unpack_4x8_norm;
+    options.workarounds.polyfill_bool_vec_dynamic_load =
+        fuzzed_options.polyfill_bool_vec_dynamic_load;
+    options.workarounds.limit_storage_buffer_key_length =
+        fuzzed_options.limit_storage_buffer_key_length;
+    options.workarounds.polyfill_pow = fuzzed_options.polyfill_pow;
+    options.workarounds.guard_control_flow_conditions =
+        fuzzed_options.guard_control_flow_conditions;
+    options.workarounds.split_entry_block_for_large_arrays =
+        fuzzed_options.split_entry_block_for_large_arrays;
 
     options.version = Version(Version::Standard::kES, 3, 1);
 
@@ -129,6 +148,11 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
         next_immediate_offset += count * 4;
         return offset;
     };
+
+    if (fuzzed_options.guard_control_flow_conditions ||
+        fuzzed_options.split_entry_block_for_large_arrays) {
+        options.non_constant_zero_offset = builtin_immediate();
+    }
 
     if (fuzzed_options.use_array_length_from_immediate && !options.bindings.storage.empty()) {
         options.array_length_from_immediate.buffer_sizes_offset =
