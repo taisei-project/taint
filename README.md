@@ -7,10 +7,20 @@ ungoogled) build system and [a (soon-to-be) stable C API](include/taint.h).
 It is focused entirely on SPIR-V to WGSL conversion and nothing else. No other functionality will be provided without a
 very good reason.
 
-Upstream is tracked on a whenever-I'm-feeling-like-it basis. The [`pull-upstream.sh`](pull-upstream.sh) script is used
-to fetch and merge the latest changes from Dawn's main branch. It uses
-[git-subtree](https://www.atlassian.com/git/tutorials/git-subtree) and can be ran locally, though every run will take
-a long time because Dawn is huge.
+Because versioning is an alien concept to most google libraries, we generally try to follow whatever revision of Dawn
+the current stable Chromium release ships. The [`pull-upstream.sh`](pull-upstream.sh) script is used to fetch and merge
+the latest changes. The source file list is manually maintained however, and may need to be fixed after a pull.
+
+## Versioning
+
+Taint uses semantic-ish versioning: `MAJOR.MINOR.PATCH`, where:
+  * `MAJOR` is bumped for incompatible API/ABI changes; hopefully stays `1` forever.
+  * `MINOR` is bumped when a new Tint is pulled from upstream. This is just a counter, there is no mapping to upstream
+    revisions here.
+  * `PATCH` is updated for compatible Taint-side changes/bugfixes.
+
+The "semantic-ish versioning" guarnatees apply to the Taint API and ABI only, not Tint's behavior. We do not carry Tint
+patches, complain to google if an update breaks your shaders.
 
 ## Building
 
