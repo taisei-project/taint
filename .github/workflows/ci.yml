@@ -1,6 +1,35 @@
 name: Build
 on: [push, pull_request]
 jobs:
+  build-meson:
+    name: 'Meson default-library=${{ matrix.default-library }} (${{ matrix.os }})'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        default-library: [static, shared, both]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-meson
+      - uses: TheMrMilchmann/setup-msvc-dev@v4
+        if: ${{ matrix.os == 'windows-latest' }}
+        with:
+          arch: x64
+      - name: Configure (Meson)
+        run: >
+          meson setup . build
+          --default-library=${{ matrix.default-library }}
+          --prefix=$PWD/build/out
+          --auto-features enabled
+          --strip
+      - name: Build (Meson)
+        run: |
+          meson compile -v -C build
+      - name: Install (Meson)
+        run: |
+          meson install -C build --no-rebuild
+
   build-cmake:
     name: 'CMake shared=${{ matrix.shared-taint }} shared-spirv=${{ matrix.shared-spirv-tools }} (${{ matrix.os }})'
     runs-on: ${{ matrix.os }}
