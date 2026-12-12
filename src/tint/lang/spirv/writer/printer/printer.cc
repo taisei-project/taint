@@ -27,6 +27,7 @@
 
 #include "src/tint/lang/spirv/writer/printer/printer.h"
 
+#include <algorithm>
 #include <deque>
 #include <string>
 #include <utility>
@@ -234,6 +235,7 @@ class Printer {
     Options options_;
     writer::Module module_;
     BinaryWriter writer_;
+    core::type::Manager& ty_{ir_.Types()};
 
     Output output_;
 
@@ -297,6 +299,8 @@ class Printer {
     /// The current function that is being emitted.
     Function current_function_;
 
+    uint32_t entry_point_id_ = 0;
+
     bool zero_init_workgroup_memory_ = false;
 
     /// Builds the SPIR-V from the IR
@@ -340,7 +344,62 @@ class Printer {
             }
         }
 
+        // Inf/Nan preservation.
+        // These are not done with the other execution modes because we may not have seen all the
+        // necessary types by then.
+        PreserveInfNan();
+
         return Success;
+    }
+
+    /// Preserves inf/nan in the shader if the options are set.
+    /// Prefers SPV_KHR_float_controls2 to SPV_KHR_float_controls.
+    /// For SPV_KHR_float_controls, 32-bit and 16-bit are separate options.
+    void PreserveInfNan() {
+        // Allow all flags except NotNan and NotInf to preserve inf and nan (otherwise poison values
+        // are generated which can lead to UB).
+        const uint32_t flags = SpvFPFastMathModeNSZMask | SpvFPFastMathModeAllowRecipMask |
+                               SpvFPFastMathModeAllowContractMask |
+                               SpvFPFastMathModeAllowReassocMask |
+                               SpvFPFastMathModeAllowTransformMask;
+        if (options_.extensions.use_float_controls2) {
+            module_.PushExtension("SPV_KHR_float_controls2");
+            module_.PushCapability(SpvCapabilityFloatControls2);
+            uint32_t flags_id = module_.NextId();
+            module_.PushType(spv::Op::OpConstant, {Type(ty_.u32()), flags_id, U32Operand(flags)});
+            // Add the default fast math execution mode for f32 and f16 if they are used.
+            if (auto f32_id = types_.Get(ty_.f32())) {
+                module_.PushExecutionMode(
+                    spv::Op::OpExecutionModeId,
+                    {entry_point_id_, U32Operand(SpvExecutionModeFPFastMathDefault), *f32_id,
+                     flags_id});
+            }
+            if (auto f16_id = types_.Get(ty_.f16())) {
+                module_.PushExecutionMode(
+                    spv::Op::OpExecutionModeId,
+                    {entry_point_id_, U32Operand(SpvExecutionModeFPFastMathDefault), *f16_id,
+                     flags_id});
+            }
+        } else {
+            // If float_controls2 is not supported, but float_controls is,
+            // preserve inf and nan for f32 and f16 if they are used.
+            if (options_.extensions.use_float_controls_32bit && types_.Contains(ty_.f32())) {
+                module_.PushExtension("SPV_KHR_float_controls");
+                module_.PushCapability(SpvCapabilitySignedZeroInfNanPreserve);
+                module_.PushExecutionMode(
+                    spv::Op::OpExecutionMode,
+                    {entry_point_id_, U32Operand(SpvExecutionModeSignedZeroInfNanPreserve),
+                     U32Operand(32)});
+            }
+            if (options_.extensions.use_float_controls_16bit && (types_.Contains(ty_.f16()))) {
+                module_.PushExtension("SPV_KHR_float_controls");
+                module_.PushCapability(SpvCapabilitySignedZeroInfNanPreserve);
+                module_.PushExecutionMode(
+                    spv::Op::OpExecutionMode,
+                    {entry_point_id_, U32Operand(SpvExecutionModeSignedZeroInfNanPreserve),
+                     U32Operand(16)});
+            }
+        }
     }
 
     /// Convert a builtin to the corresponding SPIR-V enum value, taking into account the target
@@ -480,6 +539,11 @@ class Printer {
                         spv::Op::OpConstant,
                         {Type(ty), id, U32Operand(constant->ValueAs<f16>().BitsRepresentation())});
                 },
+                [&](const core::type::BF16*) {
+                    module_.PushType(
+                        spv::Op::OpConstant,
+                        {Type(ty), id, U32Operand(constant->ValueAs<bf16>().BitsRepresentation())});
+                },
                 [&](const core::type::U16*) {
                     module_.PushType(spv::Op::OpConstant,
                                      {Type(ty), id, U32Operand(constant->ValueAs<u16>())});
@@ -579,6 +643,13 @@ class Printer {
                     module_.PushCapability(SpvCapabilityFloat16);
                     module_.PushCapability(SpvCapabilityStorageBuffer16BitAccess);
                     module_.PushType(spv::Op::OpTypeFloat, {id, 16u});
+                },
+                [&](const core::type::BF16*) {
+                    // If we ever support bfloat16 dot products, this needs updated.
+                    module_.PushExtension("SPV_KHR_bfloat16");
+                    module_.PushCapability(SpvCapabilityBFloat16CooperativeMatrixKHR);
+                    module_.PushType(spv::Op::OpTypeFloat,
+                                     {id, 16u, U32Operand(spv::FPEncoding::BFloat16KHR)});
                 },
                 [&](const core::type::Vector* vec) {
                     module_.PushType(spv::Op::OpTypeVector, {id, Type(vec->Type()), vec->Width()});
@@ -848,6 +919,7 @@ class Printer {
     /// @param func the function to emit entry point declarations for
     /// @param id the result ID of the function declaration
     void EmitEntryPoint(core::ir::Function* func, uint32_t id) {
+        entry_point_id_ = id;
         SpvExecutionModel stage = SpvExecutionModelMax;
         switch (func->Stage()) {
             case core::ir::Function::PipelineStage::kCompute: {
@@ -1223,6 +1295,10 @@ class Printer {
                 operands.push_back(GetAccessChainIndexId(idx));
             }
             current_function_.PushInst(spv::Op::OpAccessChain, std::move(operands));
+
+            if (access->Result()->IsNonUniform()) {
+                SetNonUniform(id);
+            }
             return;
         }
 
@@ -1232,8 +1308,12 @@ class Printer {
         auto* source_ty = access->Object()->Type();
         for (auto* idx : access->Indices()) {
             if (auto* constant = idx->As<core::ir::Constant>()) {
-                // Push the index to the chain and update the current type.
+                // Push the index to the chain and update the current type. Clamp non-struct
+                // indices so OpCompositeExtract stays in bounds when robustness is disabled.
                 auto i = constant->Value()->ValueAs<u32>();
+                if (auto el = source_ty->Elements(); el.type && el.count != 0) {
+                    i = std::min(i, u32(el.count - 1));
+                }
                 operands.push_back(i);
                 source_ty = source_ty->Element(i);
             } else {
@@ -1702,6 +1782,12 @@ class Printer {
                 break;
             case spirv::BuiltinFn::kCooperativeMatrixStore:
                 op = spv::Op::OpCooperativeMatrixStoreKHR;
+                break;
+            case spirv::BuiltinFn::kCooperativeMatrixLength:
+                op = spv::Op::OpCooperativeMatrixLengthKHR;
+                // OpCooperativeMatrixLengthKHR takes the type as an operand.
+                operands.push_back(*types_.Get(
+                    std::get<const core::type::Type*>(builtin->ExplicitTemplateParams()[0])));
                 break;
             case spirv::BuiltinFn::kBitCount:
                 op = spv::Op::OpBitCount;
@@ -2533,12 +2619,23 @@ class Printer {
         return mask;
     }
 
+    void SetNonUniform(uint32_t id) {
+        module_.PushCapability(SpvCapabilityShaderNonUniform);
+        module_.PushCapability(SpvCapabilitySampledImageArrayNonUniformIndexing);
+        module_.PushAnnot(spv::Op::OpDecorate, {id, U32Operand(SpvDecorationNonUniform)});
+    }
+
     /// Emit a load instruction.
     /// @param load the load instruction to emit
     void EmitLoad(core::ir::Load* load) {
         auto* ptr_ty = load->From()->Type()->As<core::type::Pointer>();
         auto memory_mask = MemoryAccessMaskForPointer(ptr_ty, load->Alignment());
-        OperandList operands = {Type(load->Result()->Type()), Value(load), Value(load->From()),
+
+        uint32_t load_id = Value(load);
+        if (load->Result()->IsNonUniform()) {
+            SetNonUniform(load_id);
+        }
+        OperandList operands = {Type(load->Result()->Type()), load_id, Value(load->From()),
                                 U32Operand(memory_mask)};
         if (ExplicitLayoutStorageClass(ptr_ty->AddressSpace()) && load->Alignment().has_value()) {
             operands.push_back(U32Operand(load->Alignment().value()));
@@ -2828,13 +2925,14 @@ class Printer {
         switch (ptr->AddressSpace()) {
             case core::AddressSpace::kFunction: {
                 TINT_IR_ASSERT(ir_, current_function_);
+                uint32_t init = 0;
                 if (var->Initializer()) {
-                    current_function_.PushVar({ty, id, U32Operand(SpvStorageClassFunction)});
-                    current_function_.PushInst(spv::Op::OpStore, {id, Value(var->Initializer())});
+                    init = Value(var->Initializer());
                 } else {
-                    current_function_.PushVar(
-                        {ty, id, U32Operand(SpvStorageClassFunction), ConstantNull(store_ty)});
+                    init = ConstantNull(store_ty);
                 }
+                current_function_.PushVar({ty, id, U32Operand(SpvStorageClassFunction)});
+                current_function_.PushInst(spv::Op::OpStore, {id, init});
                 break;
             }
             case core::AddressSpace::kIn: {

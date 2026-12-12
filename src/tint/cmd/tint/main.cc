@@ -152,6 +152,8 @@ struct Options {
 
     bool rename_all = false;
     bool enable_robustness = true;
+    bool polyfill_bool_vec_dynamic_load = false;
+    bool polyfill_pow = false;
 
     bool dump_ir = false;
     bool enable_ir_validation_asserts = true;
@@ -169,6 +171,10 @@ struct Options {
 
 #if TINT_BUILD_SPV_WRITER
     bool use_storage_input_output_16 = true;
+    bool use_float_controls2 = false;
+    bool use_float_controls_32bit = false;
+    bool use_float_controls_16bit = false;
+    bool polyfill_nested_aggregate_construct = false;
     tint::spirv::writer::SpvVersion spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
 
     std::unordered_set<tint::BindingPoint> ycbcr_bindings;
@@ -351,6 +357,16 @@ If not provided, will be inferred from input filename extension:
     auto& rename_all = options.Add<BoolOption>("rename-all", "Renames all symbols", Default{false});
     TINT_DEFER(opts->rename_all = *rename_all.value);
 
+    auto& polyfill_bool_vec_dynamic_load = options.Add<BoolOption>(
+        "polyfill-bool-vec-dynamic-load",
+        "Polyfill dynamically indexed reads of boolean vectors (SPIR-V and GLSL only)",
+        Default{false});
+    TINT_DEFER(opts->polyfill_bool_vec_dynamic_load = *polyfill_bool_vec_dynamic_load.value);
+
+    auto& polyfill_pow = options.Add<BoolOption>(
+        "polyfill-pow", "Polyfill pow(x, y) with exp2(y * log2(x))", Default{false});
+    TINT_DEFER(opts->polyfill_pow = *polyfill_pow.value);
+
 #if TINT_BUILD_WGSL_WRITER
     auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
     TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
@@ -440,6 +456,20 @@ violations that may be produced)",
         }
     });
 
+    // The subgroups counterpart of --allow-non-uniform-derivatives (HLSL's wave operations act on
+    // the active lanes wherever they are called; UE's desktop shaders call them in divergent
+    // control flow)
+    auto& allow_nus = options.Add<BoolOption>(
+        "allow-non-uniform-subgroups",
+        R"(Allow non-uniform subgroup operations by inserting a module-scope directive to suppress any
+subgroup uniformity violations that may be produced)",
+        Default{false});
+    TINT_DEFER({
+        if (allow_nus.value.value_or(false)) {
+            opts->wgsl_writer_options.allow_non_uniform_subgroup_operations = true;
+        }
+    });
+
     auto& ignore_unreachable = options.Add<BoolOption>(
         "disable-unreachable-code-warning",
         R"(Disable the warning for unreachable code when converting to WGSL)", Default{false});
@@ -476,6 +506,29 @@ violations that may be produced)",
         options.Add<BoolOption>("use-storage-input-output-16",
                                 "Use the StorageInputOutput16 SPIR-V capability", Default{true});
     TINT_DEFER(opts->use_storage_input_output_16 = *use_storage_input_output_16.value);
+    auto& use_float_controls2 = options.Add<BoolOption>(
+        "use-float-controls2", "Use SPV_KHR_float_controls2 to preserve inf/nan", Default(false));
+    TINT_DEFER(opts->use_float_controls2 = *use_float_controls2.value);
+    auto& use_float_controls_32bit =
+        options.Add<BoolOption>("use-float-controls-32bit",
+                                "Use SPV_KHR_float_controls to preserve inf/nan for 32-bit floats, "
+                                "unless --use-float-controls2 is specified",
+                                Default(false));
+    TINT_DEFER(opts->use_float_controls_32bit = *use_float_controls_32bit.value);
+    auto& use_float_controls_16bit =
+        options.Add<BoolOption>("use-float-controls-16bit",
+                                "Use SPV_KHR_float_controls to preserve inf/nan for 16-bit floats, "
+                                "unless --use-float-controls2 is specified",
+                                Default(false));
+    TINT_DEFER(opts->use_float_controls_16bit = *use_float_controls_16bit.value);
+
+    auto& polyfill_nested_aggregate_construct = options.Add<BoolOption>(
+        "polyfill-nested-aggregate-construct",
+        "Build nested structs and arrays in a local variable instead of OpCompositeConstruct "
+        "(SPIR-V only)",
+        Default{false});
+    TINT_DEFER(opts->polyfill_nested_aggregate_construct =
+                   *polyfill_nested_aggregate_construct.value);
 
     tint::Vector<EnumName<tint::spirv::writer::SpvVersion>, 2> version_enum_names{
         EnumName(tint::spirv::writer::SpvVersion::kSpv13, "1.3"),
@@ -1122,7 +1175,14 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
     gen_options.disable_robustness = !options.enable_robustness;
     gen_options.disable_workgroup_init = options.disable_workgroup_init;
     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
+    gen_options.extensions.use_float_controls2 = options.use_float_controls2;
+    gen_options.extensions.use_float_controls_32bit = options.use_float_controls_32bit;
+    gen_options.extensions.use_float_controls_16bit = options.use_float_controls_16bit;
     gen_options.spirv_version = options.spirv_version;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+    gen_options.workarounds.polyfill_nested_aggregate_construct =
+        options.polyfill_nested_aggregate_construct;
+    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
 
     auto entry_point = inspector.GetEntryPoint(options.ep_name);
 
@@ -1566,6 +1626,8 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
     gen_options.entry_point_name = options.ep_name;
     gen_options.disable_robustness = !options.enable_robustness;
     gen_options.has_gl_ext_conservative_depth = options.glsl_has_conservative_depth;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
 
     // Run SubstituteOverrides to replace override instructions with constants.
     // This needs to run after SingleEntryPoint which removes unused overrides.

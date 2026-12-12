@@ -150,13 +150,30 @@ struct Options {
         /// comparisons against one.
         bool replace_unsigned_compare_zero = false;
 
+        /// Set to `true` to polyfill dynamic component loads on boolean vectors with constant
+        /// element extractions and a branchless scalar select chain.
+        bool polyfill_bool_vec_dynamic_load = false;
+
         /// Set to `true` to polyfill dynamic component stores on boolean vectors with a branchless
         /// select-based whole vector write operation.
         bool polyfill_bool_vec_dynamic_store = false;
 
+        /// Set to `true` to store each element of the clip_distances output separately.
+        /// Works around a shader linking bug in Qualcomm's proprietary Adreno 7xx driver.
+        bool scalarize_clip_distances = false;
+
         /// Set to `true` to wrap sample-rate fragment shader entry points in a sample_index
         /// branch. Works around a sample-rate splitting bug in Imagination/PowerVR drivers.
         bool guard_sample_rate_fragment_shaders = false;
+
+        /// Set to `true` to build nested structs and arrays in a local variable one member at a
+        /// time instead of emitting `OpCompositeConstruct`.
+        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+        bool polyfill_nested_aggregate_construct = false;
+
+        /// Set to `true` to polyfill `pow(x, y)` with `exp2(y * log2(x))`.
+        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+        bool polyfill_pow = false;
 
         TINT_REFLECT(Workarounds,
                      polyfill_case_switch,
@@ -176,8 +193,12 @@ struct Options {
                      collapse_subgroup_min_max,
                      replace_workgroup_atomic_store_with_exchange,
                      replace_unsigned_compare_zero,
+                     polyfill_bool_vec_dynamic_load,
                      polyfill_bool_vec_dynamic_store,
-                     guard_sample_rate_fragment_shaders);
+                     scalarize_clip_distances,
+                     guard_sample_rate_fragment_shaders,
+                     polyfill_nested_aggregate_construct,
+                     polyfill_pow);
     };
 
     /// Any options which are controlled by the presence/absence of a vulkan extension.
@@ -228,6 +249,15 @@ struct Options {
         /// points.
         bool use_subgroup_uniform_control_flow = false;
 
+        /// Set to `true` to preserve Inf/Nan using SPV_KHR_float_controls2.
+        bool use_float_controls2 = false;
+
+        /// Set to `true` to preserve Inf/Nan for f32 using SPV_KHR_float_controls.
+        bool use_float_controls_32bit = false;
+
+        /// Set to `true` to preserve Inf/Nan for f16 using SPV_KHR_float_controls.
+        bool use_float_controls_16bit = false;
+
         TINT_REFLECT(Extensions,
                      use_demote_to_helper_invocation,
                      use_storage_input_output_16,
@@ -239,7 +269,10 @@ struct Options {
                      disable_storage_subgroup_matrix_clamping,
                      dot_4x8_packed,
                      use_maximal_reconvergence,
-                     use_subgroup_uniform_control_flow);
+                     use_subgroup_uniform_control_flow,
+                     use_float_controls2,
+                     use_float_controls_32bit,
+                     use_float_controls_16bit);
     };
 
     ///////////////////////////////////////////////////////////////////////////////////////////

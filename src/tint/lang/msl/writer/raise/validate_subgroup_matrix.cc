@@ -72,16 +72,19 @@ struct State {
                     break;
                 }
 
-                if (i.type != SubgroupMatrixType::kF32 && i.type != SubgroupMatrixType::kF16) {
-                    diagnostics_.AddError(Source{}) << "subgroup_matrix requires a type of `f32` "
-                                                       "or `f16` for the selected device";
+                if (i.type != SubgroupMatrixType::kF32 && i.type != SubgroupMatrixType::kF16 &&
+                    i.type != SubgroupMatrixType::kBF16) {
+                    diagnostics_.AddError(Source{}) << "subgroup_matrix requires a type of `f32`, "
+                                                       "`f16` or `bf16` for the selected device";
                     break;
                 }
             }
         }
 
         for (auto& i : info.multiplies) {
-            if (i.input_type != i.output_type) {
+            const bool mixed_f16_f32 = i.input_type == SubgroupMatrixType::kF16 &&
+                                       i.output_type == SubgroupMatrixType::kF32;
+            if (!enable_tensors && i.input_type != i.output_type && !mixed_f16_f32) {
                 diagnostics_.AddError(Source{})
                     << "Mixed precision subgroup matrix multiply is not supported by the device";
                 break;

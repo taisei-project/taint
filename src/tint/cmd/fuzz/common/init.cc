@@ -32,7 +32,6 @@
 
 #include "src/tint/cmd/fuzz/common/helper.h"
 #include "src/tint/utils/command/cli.h"
-#include "src/tint/utils/containers/vector.h"
 #include "src/utils/compiler.h"
 
 namespace tint::fuzz::common {
@@ -40,20 +39,11 @@ namespace tint::fuzz::common {
 int ParseFuzzerOptions(FuzzerType type, int* argc, char*** argv, Options* options) {
     tint::cli::OptionSet opts;
 
-    tint::Vector<std::string_view, 8> arguments;
-    for (int i = 1; i < *argc; i++) {
-        // SAFETY: `*argv` comes from program main entry point and has at least `*argc` valid
-        // elements.
-        std::string_view arg(DAWN_UNSAFE_BUFFERS((*argv)[i]));
-        if (!arg.empty()) {
-            arguments.Push(arg);
-        }
-    }
-
     auto show_help = [&] {
         std::cerr << "Custom fuzzer options:" << '\n';
         opts.ShowHelp(std::cerr, true);
         std::cerr << '\n';
+#if !defined(TINT_FUZZER_USE_LIBFUZZER) || TINT_FUZZER_USE_LIBFUZZER
         // Change args to show libfuzzer help
         std::cerr << "Standard libfuzzer ";  // libfuzzer will print 'Usage:'
         static char help[] = "-help=1";
@@ -61,6 +51,18 @@ int ParseFuzzerOptions(FuzzerType type, int* argc, char*** argv, Options* option
         // SAFETY: `*argv` is guaranteed by the program entry point to have at least 2 valid
         // elements.
         DAWN_UNSAFE_BUFFERS((*argv)[1]) = help;
+#else
+        std::cerr
+            << "For built-in Centipede/FuzzTest options, pass `--fuzz=LLVMFuzzer.TestOneInput`"
+               " or `--helpfull`.\n";
+        // Clear all arguments past argv[0] so non-libFuzzer drivers do not treat remaining
+        // entries as input paths, while preserving the standard argv[argc] == nullptr sentinel.
+        for (int i = 1; i < *argc; i++) {
+            // SAFETY: `i` is bounded by `[1, *argc)` and `*argv` has at least `*argc` elements.
+            DAWN_UNSAFE_BUFFERS((*argv)[i]) = nullptr;
+        }
+        *argc = 1;
+#endif
     };
 
     auto& opt_help = opts.Add<tint::cli::BoolOption>("help", "shows the usage");
@@ -89,7 +91,7 @@ int ParseFuzzerOptions(FuzzerType type, int* argc, char*** argv, Options* option
 
     tint::cli::ParseOptions parse_opts;
     parse_opts.ignore_unknown = true;
-    if (auto res = opts.Parse(arguments, parse_opts); res != tint::Success) {
+    if (auto res = opts.Parse(argc, argv, parse_opts); res != tint::Success) {
         show_help();
         std::cerr << res.Failure();
         return 1;
