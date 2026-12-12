@@ -234,10 +234,12 @@ struct State {
         for (auto* idx : old_indices) {
             new_operands.Push(idx);
 
-            auto* const_idx = idx->As<core::ir::Constant>();
-            current_type = const_idx
-                               ? current_type->Element(const_idx->Value()->ValueAs<uint32_t>())
-                               : current_type->Elements().type;
+            if (auto* el = current_type->Elements().type) {
+                current_type = el;
+            } else {
+                auto* const_idx = idx->As<core::ir::Constant>();
+                current_type = current_type->Element(const_idx->Value()->ValueAs<uint32_t>());
+            }
 
             if (padded_structures.Contains(current_type)) {
                 new_operands.Push(b.Zero<core::u32>());
@@ -248,12 +250,26 @@ struct State {
     }
 };
 
+/// @returns true if @p ir has an explicitly laid out array type. Without one, RewriteType maps
+/// every type to itself and creates no padded structure, so no constant, result, parameter or
+/// return type changes, no construct is wrapped, and every access gets back the operands it had.
+bool HasExplicitLayoutArray(const core::ir::Module& ir) {
+    for (auto* type : ir.Types()) {
+        if (type->Is<spirv::type::ExplicitLayoutArray>()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 Result<SuccessType> DecomposeStridedArray(core::ir::Module& ir) {
     core::ir::AssertValid(ir, "before spirv.DecomposeStridedArray");
 
-    State{ir}.Process();
+    if (HasExplicitLayoutArray(ir)) {
+        State{ir}.Process();
+    }
 
     return Success;
 }

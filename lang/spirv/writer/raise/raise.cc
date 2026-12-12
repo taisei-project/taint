@@ -41,6 +41,7 @@
 #include "src/tint/lang/core/ir/transform/demote_to_helper.h"
 #include "src/tint/lang/core/ir/transform/direct_variable_access.h"
 #include "src/tint/lang/core/ir/transform/multiplanar_external_texture.h"
+#include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_loads.h"
 #include "src/tint/lang/core/ir/transform/polyfill_bool_vector_dynamic_stores.h"
 #include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
 #include "src/tint/lang/core/ir/transform/preserve_padding.h"
@@ -63,6 +64,7 @@
 #include "src/tint/lang/spirv/writer/raise/keep_binding_array_as_pointer.h"
 #include "src/tint/lang/spirv/writer/raise/merge_return.h"
 #include "src/tint/lang/spirv/writer/raise/pass_matrix_by_pointer.h"
+#include "src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h"
 #include "src/tint/lang/spirv/writer/raise/remove_unreachable_in_loop_continuing.h"
 #include "src/tint/lang/spirv/writer/raise/replace_unsigned_compare_zero.h"
 #include "src/tint/lang/spirv/writer/raise/resource_table_helper.h"
@@ -144,6 +146,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
     core_polyfills.distance_scalar_float = options.workarounds.polyfill_distance_scalar_float;
     core_polyfills.subgroup_broadcast_f16 = options.workarounds.polyfill_subgroup_broadcast_f16;
     core_polyfills.saturate_as_min_max = options.workarounds.polyfill_saturate_as_min_max_f16;
+    core_polyfills.pow = options.workarounds.polyfill_pow;
     TINT_CHECK_RESULT(core::ir::transform::BuiltinPolyfill(module, core_polyfills));
 
     core::ir::transform::ConversionPolyfillConfig conversion_polyfills;
@@ -214,6 +217,12 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
         TINT_CHECK_RESULT(core::ir::transform::CollapseSubgroupMinMax(module));
     }
 
+    // PolyfillBoolVectorDynamicLoads must come after Robustness, so the select chain uses the
+    // clamped index, and before BuiltinPolyfill.
+    if (options.workarounds.polyfill_bool_vec_dynamic_load) {
+        TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicLoads(module));
+    }
+
     if (options.workarounds.polyfill_bool_vec_dynamic_store) {
         TINT_CHECK_RESULT(core::ir::transform::PolyfillBoolVectorDynamicStores(module));
     }
@@ -270,6 +279,7 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
                     .polyfill_f16_io = !options.extensions.use_storage_input_output_16,
                     .polyfill_pixel_center = options.polyfill_pixel_center,
                     .multisampled_framebuffer_fetch = options.multisampled_framebuffer_fetch,
+                    .scalarize_clip_distances = options.workarounds.scalarize_clip_distances,
                     .guard_sample_rate_fragment_shaders =
                         options.workarounds.guard_sample_rate_fragment_shaders,
                 }));
@@ -294,6 +304,13 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
     // struct, as SPIR-V requires push constant variables to be typed as a struct. Storage and
     // uniform variables already carry a block struct from the earlier run and are left untouched.
     TINT_CHECK_RESULT(core::ir::transform::BlockDecoratedStructs(module));
+
+    // PolyfillNestedAggregateConstruct must come before ForkExplicitLayoutTypes so any newly
+    // created function-scope variables are considered when deciding whether types need to be
+    // forked without explicit layout decorations.
+    if (options.workarounds.polyfill_nested_aggregate_construct) {
+        TINT_CHECK_RESULT(raise::PolyfillNestedAggregateConstruct(module));
+    }
 
     // ForkExplicitLayoutTypes must come after DecomposeAccess, since it rewrites
     // host-shareable array types to use the explicitly laid array type defined by the SPIR-V
