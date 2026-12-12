@@ -12,7 +12,7 @@ jobs:
         shared-taint: [true, false]
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-ninja
+      - uses: ./.github/actions/setup-meson
       - uses: TheMrMilchmann/setup-msvc-dev@v4
         if: ${{ matrix.os == 'windows-latest' }}
         with:
