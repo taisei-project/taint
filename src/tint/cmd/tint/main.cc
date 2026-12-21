@@ -152,6 +152,8 @@ struct Options {
 
     bool rename_all = false;
     bool enable_robustness = true;
+    bool polyfill_bool_vec_dynamic_load = false;
+    bool polyfill_pow = false;
 
     bool dump_ir = false;
     bool enable_ir_validation_asserts = true;
@@ -169,6 +171,8 @@ struct Options {
 
 #if TINT_BUILD_SPV_WRITER
     bool use_storage_input_output_16 = true;
+    bool polyfill_nested_aggregate_construct = false;
+    bool disguise_transpose_matrix_multiply = false;
     tint::spirv::writer::SpvVersion spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
 
     std::unordered_set<tint::BindingPoint> ycbcr_bindings;
@@ -351,6 +355,16 @@ If not provided, will be inferred from input filename extension:
     auto& rename_all = options.Add<BoolOption>("rename-all", "Renames all symbols", Default{false});
     TINT_DEFER(opts->rename_all = *rename_all.value);
 
+    auto& polyfill_bool_vec_dynamic_load = options.Add<BoolOption>(
+        "polyfill-bool-vec-dynamic-load",
+        "Polyfill dynamically indexed reads of boolean vectors (SPIR-V and GLSL only)",
+        Default{false});
+    TINT_DEFER(opts->polyfill_bool_vec_dynamic_load = *polyfill_bool_vec_dynamic_load.value);
+
+    auto& polyfill_pow = options.Add<BoolOption>(
+        "polyfill-pow", "Polyfill pow(x, y) with exp2(y * log2(x))", Default{false});
+    TINT_DEFER(opts->polyfill_pow = *polyfill_pow.value);
+
 #if TINT_BUILD_WGSL_WRITER
     auto& minify = options.Add<BoolOption>("minify", "Minify the output WGSL", Default{false});
     TINT_DEFER(opts->wgsl_writer_options.minify = *minify.value);
@@ -476,6 +490,21 @@ violations that may be produced)",
         options.Add<BoolOption>("use-storage-input-output-16",
                                 "Use the StorageInputOutput16 SPIR-V capability", Default{true});
     TINT_DEFER(opts->use_storage_input_output_16 = *use_storage_input_output_16.value);
+
+    auto& polyfill_nested_aggregate_construct = options.Add<BoolOption>(
+        "polyfill-nested-aggregate-construct",
+        "Build nested structs and arrays in a local variable instead of OpCompositeConstruct "
+        "(SPIR-V only)",
+        Default{false});
+    TINT_DEFER(opts->polyfill_nested_aggregate_construct =
+                   *polyfill_nested_aggregate_construct.value);
+
+    auto& disguise_transpose_matrix_multiply = options.Add<BoolOption>(
+        "disguise-transpose-matrix-multiply",
+        "Disguise non-square matrix multiplications with a transposed matrix operand (SPIR-V only)",
+        Default{false});
+    TINT_DEFER(opts->disguise_transpose_matrix_multiply =
+                   *disguise_transpose_matrix_multiply.value);
 
     tint::Vector<EnumName<tint::spirv::writer::SpvVersion>, 2> version_enum_names{
         EnumName(tint::spirv::writer::SpvVersion::kSpv13, "1.3"),
@@ -1123,6 +1152,12 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
     gen_options.disable_workgroup_init = options.disable_workgroup_init;
     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
     gen_options.spirv_version = options.spirv_version;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+    gen_options.workarounds.polyfill_nested_aggregate_construct =
+        options.polyfill_nested_aggregate_construct;
+    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
+    gen_options.workarounds.disguise_transpose_matrix_multiply =
+        options.disguise_transpose_matrix_multiply;
 
     auto entry_point = inspector.GetEntryPoint(options.ep_name);
 
@@ -1566,6 +1601,8 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthFromConstants(tint::cor
     gen_options.entry_point_name = options.ep_name;
     gen_options.disable_robustness = !options.enable_robustness;
     gen_options.has_gl_ext_conservative_depth = options.glsl_has_conservative_depth;
+    gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
+    gen_options.workarounds.polyfill_pow = options.polyfill_pow;
 
     // Run SubstituteOverrides to replace override instructions with constants.
     // This needs to run after SingleEntryPoint which removes unused overrides.
