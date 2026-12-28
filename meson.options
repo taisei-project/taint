@@ -1,5 +1,0 @@
-
-option('install_cmake',
-    type : 'feature',
-    description : 'Install CMake package config file'
-)

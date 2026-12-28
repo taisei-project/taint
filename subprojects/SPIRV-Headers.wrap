@@ -1,7 +1,0 @@
-[wrap-git]
-url = https://github.com/taisei-project/SPIRV-Headers.git
-revision = meson-sdk-1.4.363.0
-depth = 1
-
-[provide]
-dependency_names = SPIRV-Headers

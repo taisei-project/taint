@@ -1,537 +1,758 @@
-cmake_minimum_required(VERSION 3.22...4.3)
-project(taint
-    LANGUAGES CXX
-    VERSION 0.0.0
-)
+# Copyright 2020 The Dawn & Tint Authors
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice, this
+#    list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+#
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-include(CheckLinkerFlag)
-include(CMakeDependentOption)
-include(GNUInstallDirs)
-
-set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
-
-#[==[
-if TARGET SPIRV-Tools-opt:
-    use pre-exising SPIRV-Tools-opt target and TAINT_SPIRV_TOOLS_BINARY_DIR
-else if !TAINT_VENDORED:
-    use find_package AND TAINT_SPIRV_TOOLS_BINARY_DIR
-else if TAINT_DOWNLOAD:
-    use fetch
-else:
-    use TAINT_SPIRV_HEADERS_SOURCE_DIR, TAINT_SPIRV_TOOLS_SOURCE_DIR
-]==]
-
-cmake_dependent_option(TAINT_VENDORED "Build dependencies (SPIRV-Headers and SPIRV-Tools)" ON "NOT TARGET SPIRV-Tools-opt" OFF)
-cmake_dependent_option(TAINT_DOWNLOAD "Download dependencies (SPIRV-Headers and SPIRV-Tools)" ON "NOT TARGET SPIRV-Tools-opt AND TAINT_VENDORED" OFF)
-set(TAINT_SPIRV_HEADERS_SOURCE_DIR "" CACHE PATH "SPIRV-Headers Source Directory for Tint (used by Taint) (used when NOT TARGET SPIRV-Tools-opt && TAINT_VENDORED && !TAINT_DOWNLOAD)")
-set(TAINT_SPIRV_TOOLS_SOURCE_DIR "" CACHE PATH "SPIRV-Tools Source Directory for Tint (used by Taint) (used when TARGET SPIRV-Tools-opt || !TAINT_VENDORED || !TAINT_DOWNLOAD)")
-set(TAINT_SPIRV_TOOLS_BINARY_DIR "" CACHE PATH "SPIRV-Tools Binary Directory for Tint (contains non-public build-time artifacts) (used by Taint) (used when TARGET SPIRV-Tools-opt || !TAINT_VENDORED)")
-
-option(TAINT_INSTALL "Enable taint install targets" ${PROJECT_IS_TOP_LEVEL})
-option(TAINT_BUILD_SPV2WGSL "Build spv2wgsl executable" ON)
-cmake_dependent_option(TAINT_SHARED_SPIRV_TOOLS "Build SPIRV-Tools as a shared library" OFF "NOT TARGET SPIRV-Tools-opt AND TAINT_VENDORED" OFF)
-
-set(TAINT_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
-
-if(BUILD_SHARED_LIBS)
-    set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
+################################################################################
+# Target flags
+################################################################################
+if(NOT TINT_BUILD_AS_OTHER_OS)
+  if(APPLE)  # Must come before UNIX
+    set(TINT_BUILD_IS_MAC TRUE)
+  elseif(UNIX)
+    set(TINT_BUILD_IS_LINUX TRUE)
+  elseif(WIN32)
+    set(TINT_BUILD_IS_WIN TRUE)
+  endif()
 endif()
 
-set(install_spirv_tools_opt )
+################################################################################
+# Dependent flag checks
+################################################################################
 
-set(spirv_tools_additional_dirs )
-
-if(TARGET SPIRV-Tools-opt)
-    message(STATUS "Taint is using pre-exising SPIRV-Tools-opt target")
-    if(NOT IS_DIRECTORY "${TAINT_SPIRV_TOOLS_SOURCE_DIR}")
-        message(FATAL_ERROR "Tint requires source directory of SPIRV-Tools (define TAINT_SPIRV_TOOLS_SOURCE_DIR)")
-    endif()
-    if(NOT IS_DIRECTORY "${TAINT_SPIRV_TOOLS_BINARY_DIR}")
-        message(FATAL_ERROR "Tint requires binary directory of SPIRV-Tools (define TAINT_SPIRV_TOOLS_BINARY_DIR)")
-    endif()
-    message(STATUS "Taint is using pre-exising SPIRV-Tools-opt target")
-    set(spirv_tools_additional_dirs "${TAINT_SPIRV_TOOLS_SOURCE_DIR}" "${TAINT_SPIRV_TOOLS_BINARY_DIR}")
-elseif(NOT TAINT_VENDORED)
-    message(STATUS "Taint is using find_package to detect SPIRV-Tools")
-    find_package(SPIRV-Tools REQUIRED)
-    find_package(SPIRV-Tools-opt REQUIRED)
-    if(NOT TARGET SPIRV-Tools-opt)
-        message(FATAL_ERROR "SPIRV-Tools CMake package does not provide SPIRV-Tools-opt target")
-    endif()
-    if(NOT IS_DIRECTORY "${TAINT_SPIRV_TOOLS_SOURCE_DIR}")
-        message(FATAL_ERROR "Tint requires source directory of SPIRV-Tools (define TAINT_SPIRV_TOOLS_SOURCE_DIR)")
-    endif()
-    if(NOT IS_DIRECTORY "${TAINT_SPIRV_TOOLS_BINARY_DIR}")
-        message(FATAL_ERROR "Tint requires binary directory of SPIRV-Tools (define TAINT_SPIRV_TOOLS_BINARY_DIR)")
-    endif()
-    set(spirv_tools_additional_dirs "${TAINT_SPIRV_TOOLS_SOURCE_DIR}" "${TAINT_SPIRV_TOOLS_BINARY_DIR}")
-else()
-    # Enable SPIRV-Tools static targets
-    if(TAINT_SHARED_SPIRV_TOOLS)
-        # Use SPIRV-Tools + SPIRV-Tools-opt
-        set(SPIRV_TOOLS_BUILD_STATIC OFF CACHE BOOL "Enable SPIRV-Tools static libraries (forced to OFF)" FORCE)
-        set(BUILD_SHARED_LIBS TRUE)
-        set(install_spirv_tools_opt SPIRV-Tools SPIRV-Tools-opt)
-    else()
-        # Use SPIRV-Tools-static + SPIRV-Tools-opt
-        set(SPIRV_TOOLS_BUILD_STATIC ON CACHE BOOL "Enable SPIRV-Tools static libraries (forced to ON)" FORCE)
-        set(BUILD_SHARED_LIBS FALSE)
-        if(NOT TAINT_BUILD_SHARED_LIBS)
-            set(install_spirv_tools_opt SPIRV-Tools-static SPIRV-Tools-opt)
-        endif()
-    endif()
-    set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "Disable SPIRV-Tools installation" FORCE)
-    set(SPIRV_SKIP_TESTS ON CACHE BOOL "Disable SPIRV-Tools tests" FORCE)
-    if(TAINT_DOWNLOAD)
-        message(STATUS "Download/configure/build SPIRV-Headers and SPIRV-Tools")
-        include(FetchContent)
-        FetchContent_Declare(
-            spirv_headers
-            EXCLUDE_FROM_ALL
-            GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Headers.git
-            GIT_TAG        04fd3caa1e8267e4d95c806cad901181728e1006 # v1.202609.0
-        )
-        FetchContent_Declare(
-            spirv_tools
-            EXCLUDE_FROM_ALL
-            GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Tools.git
-            GIT_TAG        ef96ed763b43b59b33b31b362f09a02b729fa1c9 # v2026.4
-        )
-        FetchContent_MakeAvailable(spirv_headers spirv_tools)
-        set(spirv_tools_additional_dirs
-            "${spirv_headers_SOURCE_DIR}"
-            "${spirv_tools_SOURCE_DIR}"
-            "${spirv_tools_BINARY_DIR}"
-        )
-    else()
-        message(STATUS "Using SPIRV-Headers and SPIRV-Tools sources from variables")
-        if(NOT IS_DIRECTORY "${TAINT_SPIRV_HEADERS_SOURCE_DIR}")
-            message(FATAL_ERROR "TAINT_SPIRV_HEADERS_SOURCE_DIR=${TAINT_SPIRV_HEADERS_SOURCE_DIR} is not a directory")
-        endif()
-        if(NOT IS_DIRECTORY "${TAINT_SPIRV_TOOLS_SOURCE_DIR}")
-            message(FATAL_ERROR "TAINT_SPIRV_TOOLS_SOURCE_DIR=${TAINT_SPIRV_TOOLS_SOURCE_DIR} is not a directory")
-        endif()
-
-        add_subdirectory("${TAINT_SPIRV_HEADERS_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/SPIRV-Headers" EXCLUDE_FROM_ALL)
-        add_subdirectory("${TAINT_SPIRV_TOOLS_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/SPIRV-Tools" EXCLUDE_FROM_ALL)
-        set(spirv_tools_additional_dirs
-            "${TAINT_SPIRV_HEADERS_SOURCE_DIR}"
-            "${TAINT_SPIRV_TOOLS_SOURCE_DIR}"
-            "${CMAKE_CURRENT_BINARY_DIR}/SPIRV-Tools"
-        )
-    endif()
-    if(MSVC AND BUILD_SHARED_LIBS)
-        # SPIRV-Tools and SPIRV-Tools-opt do not export symbols when building with MSVC
-        set_property(TARGET SPIRV-Tools SPIRV-Tools-opt PROPERTY WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
-    endif()
+if (TINT_BUILD_IR_BINARY)
+  if (NOT DAWN_BUILD_PROTOBUF)
+    message(FATAL_ERROR "Building IR binary format 'TINT_BUILD_IR_BINARY' is "
+                        "enabled, but building protobuf 'DAWN_BUILD_PROTOBUF' "
+                        "is not")
+  endif()
+  if (NOT TARGET libprotobuf)
+    message(FATAL_ERROR "Building IR binary format 'TINT_BUILD_IR_BINARY' is "
+                        "enabled, but protobuf target is not available, "
+                        "possibly missing '${DAWN_THIRD_PARTY_DIR}/protobuf'")
+  endif()
 endif()
 
-set(BUILD_SHARED_LIBS ${TAINT_BUILD_SHARED_LIBS})
+################################################################################
+# Helper functions
+################################################################################
+function(tint_core_compile_options TARGET)
+  target_include_directories(${TARGET} PUBLIC "${TINT_ROOT_SOURCE_DIR}")
+  target_include_directories(${TARGET} PUBLIC "${TINT_ROOT_SOURCE_DIR}/include")
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_GLSL_VALIDATOR=$<BOOL:${TINT_BUILD_GLSL_VALIDATOR}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_GLSL_WRITER=$<BOOL:${TINT_BUILD_GLSL_WRITER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_HLSL_WRITER=$<BOOL:${TINT_BUILD_HLSL_WRITER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_IR_BINARY=$<BOOL:${TINT_BUILD_IR_BINARY}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_IS_LINUX=$<BOOL:${TINT_BUILD_IS_LINUX}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_IS_MAC=$<BOOL:${TINT_BUILD_IS_MAC}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_IS_WIN=$<BOOL:${TINT_BUILD_IS_WIN}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_MSL_WRITER=$<BOOL:${TINT_BUILD_MSL_WRITER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_SPV_READER=$<BOOL:${TINT_BUILD_SPV_READER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_SPV_WRITER=$<BOOL:${TINT_BUILD_SPV_WRITER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_WGSL_READER=$<BOOL:${TINT_BUILD_WGSL_READER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_WGSL_WRITER=$<BOOL:${TINT_BUILD_WGSL_WRITER}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_NULL_WRITER=$<BOOL:${TINT_BUILD_NULL_WRITER}>)
+    target_compile_definitions(${TARGET} PUBLIC -DTINT_ENABLE_IR_DUMPING=$<BOOL:${TINT_ENABLE_IR_DUMPING}>)
+  target_compile_definitions(${TARGET} PUBLIC -DTINT_ENABLE_IR_VALIDATION_ASSERTS=$<BOOL:${TINT_ENABLE_IR_VALIDATION_ASSERTS}>)
 
-function(target_taint_compile_options TARGET)
-    # Disable Exception Handling
-    if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
-        target_compile_options(${TARGET} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-EHs-c->)
-    else()
-        target_compile_options(${TARGET} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
-    endif()
-    # Disable RTTI (Run-Time Type Information)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
-        target_compile_options(${TARGET} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-GR->)
-    else()
-        target_compile_options(${TARGET} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
-    endif()
-    # Warning flags
-    if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
-        target_compile_options(${TARGET} PRIVATE -W3)
-    endif()
+  if(TINT_BUILD_FUZZERS)
+    target_compile_options(${TARGET} PRIVATE "-fsanitize=fuzzer")
+    target_compile_definitions(${TARGET} PUBLIC -DTINT_BUILD_FUZZER_VULKAN_SUPPORT=$<BOOL:${TINT_BUILD_FUZZER_VULKAN_SUPPORT}>)
+  endif()
+
+  common_compile_options(${TARGET})
 endfunction()
 
-add_library(taint_tint STATIC
-    src/tint/lang/core/binary_op.cc
-    src/tint/lang/core/constant/composite.cc
-    src/tint/lang/core/constant/eval.cc
-    src/tint/lang/core/constant/invalid.cc
-    src/tint/lang/core/constant/manager.cc
-    src/tint/lang/core/constant/node.cc
-    src/tint/lang/core/constant/scalar.cc
-    src/tint/lang/core/constant/splat.cc
-    src/tint/lang/core/constant/string.cc
-    src/tint/lang/core/constant/value.cc
-    src/tint/lang/core/enums.cc
-    src/tint/lang/core/intrinsic/ctor_conv.cc
-    src/tint/lang/core/intrinsic/data.cc
-    src/tint/lang/core/intrinsic/table.cc
-    src/tint/lang/core/ir/access.cc
-    src/tint/lang/core/ir/array_count.cc
-    src/tint/lang/core/ir/binary.cc
-    src/tint/lang/core/ir/block.cc
-    src/tint/lang/core/ir/block_param.cc
-    src/tint/lang/core/ir/break_if.cc
-    src/tint/lang/core/ir/builder.cc
-    src/tint/lang/core/ir/builtin_call.cc
-    src/tint/lang/core/ir/call.cc
-    src/tint/lang/core/ir/clone_context.cc
-    src/tint/lang/core/ir/constant.cc
-    src/tint/lang/core/ir/constexpr_if.cc
-    src/tint/lang/core/ir/construct.cc
-    src/tint/lang/core/ir/continue.cc
-    src/tint/lang/core/ir/control_instruction.cc
-    src/tint/lang/core/ir/convert.cc
-    src/tint/lang/core/ir/core_binary.cc
-    src/tint/lang/core/ir/core_builtin_call.cc
-    src/tint/lang/core/ir/core_unary.cc
-    src/tint/lang/core/ir/disassembler.cc
-    src/tint/lang/core/ir/discard.cc
-    src/tint/lang/core/ir/evaluator.cc
-    src/tint/lang/core/ir/exit.cc
-    src/tint/lang/core/ir/exit_if.cc
-    src/tint/lang/core/ir/exit_loop.cc
-    src/tint/lang/core/ir/exit_switch.cc
-    src/tint/lang/core/ir/function.cc
-    src/tint/lang/core/ir/function_param.cc
-    src/tint/lang/core/ir/if.cc
-    src/tint/lang/core/ir/instruction.cc
-    src/tint/lang/core/ir/instruction_result.cc
-    src/tint/lang/core/ir/interpolate_string.cc
-    src/tint/lang/core/ir/let.cc
-    src/tint/lang/core/ir/load.cc
-    src/tint/lang/core/ir/load_vector_element.cc
-    src/tint/lang/core/ir/loop.cc
-    src/tint/lang/core/ir/member_builtin_call.cc
-    src/tint/lang/core/ir/module.cc
-    src/tint/lang/core/ir/multi_in_block.cc
-    src/tint/lang/core/ir/next_iteration.cc
-    src/tint/lang/core/ir/operand_instruction.cc
-    src/tint/lang/core/ir/override.cc
-    src/tint/lang/core/ir/phony.cc
-    src/tint/lang/core/ir/return.cc
-    src/tint/lang/core/ir/store.cc
-    src/tint/lang/core/ir/store_vector_element.cc
-    src/tint/lang/core/ir/switch.cc
-    src/tint/lang/core/ir/swizzle.cc
-    src/tint/lang/core/ir/terminate_invocation.cc
-    src/tint/lang/core/ir/terminator.cc
-    src/tint/lang/core/ir/transform/dead_code_elimination.cc
-    src/tint/lang/core/ir/transform/remove_terminator_args.cc
-    src/tint/lang/core/ir/transform/rename_conflicts.cc
-    src/tint/lang/core/ir/unary.cc
-    src/tint/lang/core/ir/undef.cc
-    src/tint/lang/core/ir/unreachable.cc
-    src/tint/lang/core/ir/unused.cc
-    src/tint/lang/core/ir/user_call.cc
-    src/tint/lang/core/ir/validator/validate.cc
-    src/tint/lang/core/ir/validator/validator.cc
-    src/tint/lang/core/ir/validator/validator_function.cc
-    src/tint/lang/core/ir/validator/validator_instructions.cc
-    src/tint/lang/core/ir/validator/validator_io.cc
-    src/tint/lang/core/ir/validator/validator_types.cc
-    src/tint/lang/core/ir/value.cc
-    src/tint/lang/core/ir/var.cc
-    src/tint/lang/core/number.cc
-    src/tint/lang/core/type/abstract_float.cc
-    src/tint/lang/core/type/abstract_int.cc
-    src/tint/lang/core/type/abstract_numeric.cc
-    src/tint/lang/core/type/array.cc
-    src/tint/lang/core/type/array_count.cc
-    src/tint/lang/core/type/atomic.cc
-    src/tint/lang/core/type/binding_array.cc
-    src/tint/lang/core/type/bool.cc
-    src/tint/lang/core/type/buffer.cc
-    src/tint/lang/core/type/builtin_structs.cc
-    src/tint/lang/core/type/depth_multisampled_texture.cc
-    src/tint/lang/core/type/depth_texture.cc
-    src/tint/lang/core/type/external_texture.cc
-    src/tint/lang/core/type/f16.cc
-    src/tint/lang/core/type/f32.cc
-    src/tint/lang/core/type/function.cc
-    src/tint/lang/core/type/i32.cc
-    src/tint/lang/core/type/i8.cc
-    src/tint/lang/core/type/input_attachment.cc
-    src/tint/lang/core/type/invalid.cc
-    src/tint/lang/core/type/manager.cc
-    src/tint/lang/core/type/matrix.cc
-    src/tint/lang/core/type/memory_view.cc
-    src/tint/lang/core/type/multisampled_texture.cc
-    src/tint/lang/core/type/node.cc
-    src/tint/lang/core/type/numeric_scalar.cc
-    src/tint/lang/core/type/pointer.cc
-    src/tint/lang/core/type/reference.cc
-    src/tint/lang/core/type/sampled_texture.cc
-    src/tint/lang/core/type/sampler.cc
-    src/tint/lang/core/type/sampler_kind.cc
-    src/tint/lang/core/type/scalar.cc
-    src/tint/lang/core/type/storage_texture.cc
-    src/tint/lang/core/type/string.cc
-    src/tint/lang/core/type/struct.cc
-    src/tint/lang/core/type/subgroup_matrix.cc
-    src/tint/lang/core/type/swizzle_view.cc
-    src/tint/lang/core/type/texel_buffer.cc
-    src/tint/lang/core/type/texture.cc
-    src/tint/lang/core/type/texture_dimension.cc
-    src/tint/lang/core/type/type.cc
-    src/tint/lang/core/type/u16.cc
-    src/tint/lang/core/type/u32.cc
-    src/tint/lang/core/type/u64.cc
-    src/tint/lang/core/type/u8.cc
-    src/tint/lang/core/type/unique_node.cc
-    src/tint/lang/core/type/vector.cc
-    src/tint/lang/core/type/void.cc
-    src/tint/lang/core/unary_op.cc
-    src/tint/lang/spirv/builtin_fn.cc
-    src/tint/lang/spirv/intrinsic/data.cc
-    src/tint/lang/spirv/ir/builtin_call.cc
-    src/tint/lang/spirv/reader/lower/atomics.cc
-    src/tint/lang/spirv/reader/lower/builtins.cc
-    src/tint/lang/spirv/reader/lower/decompose_strided_array.cc
-    src/tint/lang/spirv/reader/lower/decompose_strided_matrix.cc
-    src/tint/lang/spirv/reader/lower/hoist_constant_array.cc
-    src/tint/lang/spirv/reader/lower/lower.cc
-    src/tint/lang/spirv/reader/lower/shader_io.cc
-    src/tint/lang/spirv/reader/lower/texture.cc
-    src/tint/lang/spirv/reader/lower/transpose_row_major.cc
-    src/tint/lang/spirv/reader/lower/vector_element_pointer.cc
-    src/tint/lang/spirv/reader/parser/parser.cc
-    src/tint/lang/spirv/reader/reader.cc
-    src/tint/lang/spirv/type/explicit_layout_array.cc
-    src/tint/lang/spirv/type/image.cc
-    src/tint/lang/spirv/type/literal.cc
-    src/tint/lang/spirv/type/sampled_image.cc
-    src/tint/lang/spirv/validate/validate.cc
-    src/tint/lang/wgsl/ast/accessor_expression.cc
-    src/tint/lang/wgsl/ast/alias.cc
-    src/tint/lang/wgsl/ast/assignment_statement.cc
-    src/tint/lang/wgsl/ast/attribute.cc
-    src/tint/lang/wgsl/ast/binary_expression.cc
-    src/tint/lang/wgsl/ast/binding_attribute.cc
-    src/tint/lang/wgsl/ast/blend_src_attribute.cc
-    src/tint/lang/wgsl/ast/block_statement.cc
-    src/tint/lang/wgsl/ast/bool_literal_expression.cc
-    src/tint/lang/wgsl/ast/break_if_statement.cc
-    src/tint/lang/wgsl/ast/break_statement.cc
-    src/tint/lang/wgsl/ast/builder.cc
-    src/tint/lang/wgsl/ast/builtin_attribute.cc
-    src/tint/lang/wgsl/ast/call_expression.cc
-    src/tint/lang/wgsl/ast/call_statement.cc
-    src/tint/lang/wgsl/ast/case_selector.cc
-    src/tint/lang/wgsl/ast/case_statement.cc
-    src/tint/lang/wgsl/ast/color_attribute.cc
-    src/tint/lang/wgsl/ast/compound_assignment_statement.cc
-    src/tint/lang/wgsl/ast/const.cc
-    src/tint/lang/wgsl/ast/const_assert.cc
-    src/tint/lang/wgsl/ast/continue_statement.cc
-    src/tint/lang/wgsl/ast/diagnostic_attribute.cc
-    src/tint/lang/wgsl/ast/diagnostic_control.cc
-    src/tint/lang/wgsl/ast/diagnostic_directive.cc
-    src/tint/lang/wgsl/ast/diagnostic_rule_name.cc
-    src/tint/lang/wgsl/ast/discard_statement.cc
-    src/tint/lang/wgsl/ast/enable.cc
-    src/tint/lang/wgsl/ast/expression.cc
-    src/tint/lang/wgsl/ast/extension.cc
-    src/tint/lang/wgsl/ast/float_literal_expression.cc
-    src/tint/lang/wgsl/ast/for_loop_statement.cc
-    src/tint/lang/wgsl/ast/function.cc
-    src/tint/lang/wgsl/ast/group_attribute.cc
-    src/tint/lang/wgsl/ast/id_attribute.cc
-    src/tint/lang/wgsl/ast/identifier.cc
-    src/tint/lang/wgsl/ast/identifier_expression.cc
-    src/tint/lang/wgsl/ast/if_statement.cc
-    src/tint/lang/wgsl/ast/increment_decrement_statement.cc
-    src/tint/lang/wgsl/ast/index_accessor_expression.cc
-    src/tint/lang/wgsl/ast/input_attachment_index_attribute.cc
-    src/tint/lang/wgsl/ast/int_literal_expression.cc
-    src/tint/lang/wgsl/ast/interpolate_attribute.cc
-    src/tint/lang/wgsl/ast/interpolated_string_expression.cc
-    src/tint/lang/wgsl/ast/invariant_attribute.cc
-    src/tint/lang/wgsl/ast/let.cc
-    src/tint/lang/wgsl/ast/literal_expression.cc
-    src/tint/lang/wgsl/ast/location_attribute.cc
-    src/tint/lang/wgsl/ast/loop_statement.cc
-    src/tint/lang/wgsl/ast/member_accessor_expression.cc
-    src/tint/lang/wgsl/ast/module.cc
-    src/tint/lang/wgsl/ast/must_use_attribute.cc
-    src/tint/lang/wgsl/ast/node.cc
-    src/tint/lang/wgsl/ast/override.cc
-    src/tint/lang/wgsl/ast/parameter.cc
-    src/tint/lang/wgsl/ast/phony_expression.cc
-    src/tint/lang/wgsl/ast/pipeline_stage.cc
-    src/tint/lang/wgsl/ast/requires.cc
-    src/tint/lang/wgsl/ast/return_statement.cc
-    src/tint/lang/wgsl/ast/stage_attribute.cc
-    src/tint/lang/wgsl/ast/statement.cc
-    src/tint/lang/wgsl/ast/string_literal_expression.cc
-    src/tint/lang/wgsl/ast/struct.cc
-    src/tint/lang/wgsl/ast/struct_member.cc
-    src/tint/lang/wgsl/ast/struct_member_align_attribute.cc
-    src/tint/lang/wgsl/ast/struct_member_size_attribute.cc
-    src/tint/lang/wgsl/ast/subgroup_size_attribute.cc
-    src/tint/lang/wgsl/ast/switch_statement.cc
-    src/tint/lang/wgsl/ast/templated_identifier.cc
-    src/tint/lang/wgsl/ast/type_decl.cc
-    src/tint/lang/wgsl/ast/unary_op_expression.cc
-    src/tint/lang/wgsl/ast/var.cc
-    src/tint/lang/wgsl/ast/variable.cc
-    src/tint/lang/wgsl/ast/variable_decl_statement.cc
-    src/tint/lang/wgsl/ast/while_statement.cc
-    src/tint/lang/wgsl/ast/workgroup_attribute.cc
-    src/tint/lang/wgsl/enums.cc
-    src/tint/lang/wgsl/intrinsic/ctor_conv.cc
-    src/tint/lang/wgsl/intrinsic/data.cc
-    src/tint/lang/wgsl/ir/atomic_vec2u_to_from_u64.cc
-    src/tint/lang/wgsl/ir/builtin_call.cc
-    src/tint/lang/wgsl/ir/unary.cc
-    src/tint/lang/wgsl/program/program.cc
-    src/tint/lang/wgsl/program/program_builder.cc
-    src/tint/lang/wgsl/reserved_words.cc
-    src/tint/lang/wgsl/resolver/dependency_graph.cc
-    src/tint/lang/wgsl/resolver/incomplete_type.cc
-    src/tint/lang/wgsl/resolver/resolve.cc
-    src/tint/lang/wgsl/resolver/resolver.cc
-    src/tint/lang/wgsl/resolver/sem_helper.cc
-    src/tint/lang/wgsl/resolver/uniformity.cc
-    src/tint/lang/wgsl/resolver/unresolved_identifier.cc
-    src/tint/lang/wgsl/resolver/validator.cc
-    src/tint/lang/wgsl/sem/accessor_expression.cc
-    src/tint/lang/wgsl/sem/array.cc
-    src/tint/lang/wgsl/sem/array_count.cc
-    src/tint/lang/wgsl/sem/behavior.cc
-    src/tint/lang/wgsl/sem/block_statement.cc
-    src/tint/lang/wgsl/sem/break_if_statement.cc
-    src/tint/lang/wgsl/sem/builtin_enum_expression.cc
-    src/tint/lang/wgsl/sem/builtin_fn.cc
-    src/tint/lang/wgsl/sem/call.cc
-    src/tint/lang/wgsl/sem/call_target.cc
-    src/tint/lang/wgsl/sem/expression.cc
-    src/tint/lang/wgsl/sem/for_loop_statement.cc
-    src/tint/lang/wgsl/sem/function.cc
-    src/tint/lang/wgsl/sem/function_expression.cc
-    src/tint/lang/wgsl/sem/if_statement.cc
-    src/tint/lang/wgsl/sem/index_accessor_expression.cc
-    src/tint/lang/wgsl/sem/info.cc
-    src/tint/lang/wgsl/sem/load.cc
-    src/tint/lang/wgsl/sem/loop_statement.cc
-    src/tint/lang/wgsl/sem/materialize.cc
-    src/tint/lang/wgsl/sem/member_accessor_expression.cc
-    src/tint/lang/wgsl/sem/module.cc
-    src/tint/lang/wgsl/sem/node.cc
-    src/tint/lang/wgsl/sem/statement.cc
-    src/tint/lang/wgsl/sem/struct.cc
-    src/tint/lang/wgsl/sem/switch_statement.cc
-    src/tint/lang/wgsl/sem/type_expression.cc
-    src/tint/lang/wgsl/sem/value_constructor.cc
-    src/tint/lang/wgsl/sem/value_conversion.cc
-    src/tint/lang/wgsl/sem/value_expression.cc
-    src/tint/lang/wgsl/sem/variable.cc
-    src/tint/lang/wgsl/sem/while_statement.cc
-    src/tint/lang/wgsl/writer/ast_printer/ast_printer.cc
-    src/tint/lang/wgsl/writer/ir_to_program/ir_to_program.cc
-    src/tint/lang/wgsl/writer/output.cc
-    src/tint/lang/wgsl/writer/raise/ptr_to_ref.cc
-    src/tint/lang/wgsl/writer/raise/raise.cc
-    src/tint/lang/wgsl/writer/raise/value_to_let.cc
-    src/tint/lang/wgsl/writer/writer.cc
-    src/tint/utils/diagnostic/diagnostic.cc
-    src/tint/utils/diagnostic/formatter.cc
-    src/tint/utils/diagnostic/source.cc
-    src/tint/utils/ice/debugger.cc
-    src/tint/utils/ice/ice.cc
-    src/tint/utils/result.cc
-    src/tint/utils/rtti/castable.cc
-    src/tint/utils/rtti/switch.cc
-    src/tint/utils/strconv/float_to_string.cc
-    src/tint/utils/symbol/generation_id.cc
-    src/tint/utils/symbol/symbol.cc
-    src/tint/utils/symbol/symbol_table.cc
-    src/tint/utils/text/string.cc
-    src/tint/utils/text/string_stream.cc
-    src/tint/utils/text/styled_text.cc
-    src/tint/utils/text/unicode.cc
-    src/tint/utils/text_generator/text_generator.cc
-)
-target_include_directories(taint_tint PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>")
-target_include_directories(taint_tint PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
-target_include_directories(taint_tint PUBLIC "$<BUILD_INTERFACE:${spirv_tools_additional_dirs}>")
-target_compile_features(taint_tint PRIVATE cxx_std_20)
-target_link_libraries(taint_tint PRIVATE SPIRV-Tools-opt)
-target_compile_definitions(taint_tint PUBLIC
-    $<BUILD_INTERFACE:
-        DAWN_HAVE_UTILS_BUILD_CONFIG
-        TINT_ENABLE_IR_DUMPING=0
-        TINT_ENABLE_IR_VALIDATION_ASSERTS=0
-        $<$<NOT:$<CONFIG:RELEASE>>:DAWN_ENABLE_ASSERTS>
-    >
-)
-target_taint_compile_options(taint_tint)
-set_property(TARGET taint_tint PROPERTY CXX_VISIBILITY_PRESET hidden)
-if(BUILD_SHARED_LIBS)
-    set_property(TARGET taint_tint PROPERTY POSITION_INDEPENDENT_CODE TRUE)
-endif()
-if(MSVC)
-    target_compile_options(taint_tint PUBLIC /Zc:preprocessor)
+function(tint_default_compile_options TARGET)
+  tint_core_compile_options(${TARGET})
+
+  set_target_properties(${TARGET} PROPERTIES LINKER_LANGUAGE CXX)
+
+  set(COMMON_GNU_OPTIONS
+    -Wall
+    -Wextra
+    -Wno-padded
+    -Wno-switch-enum
+    -Wno-unknown-pragmas
+  )
+  if (${DAWN_WERROR})
+      list(APPEND COMMON_GNU_OPTIONS -Werror)
+  endif()
+
+  set(COMMON_CLANG_OPTIONS
+    # We require C++20.
+    -Wno-c++98-compat
+    -Wno-c++98-compat-pedantic
+    -Wno-c++20-extensions
+
+    -Wno-deprecated-copy-with-dtor
+    -Wno-documentation
+    -Wno-documentation-unknown-command
+    -Wno-format-pedantic
+    -Wno-poison-system-directories
+    -Wno-return-std-move-in-c++11
+    -Wno-undefined-var-template
+    -Wno-unknown-warning-option
+    -Wno-used-but-marked-unused
+    -Weverything
+    -Wno-unsafe-buffer-usage
+    -Wno-covered-switch-default
+    -Wno-c2y-extensions
+    -Wno-lifetime-safety-intra-tu-suggestions
+    -Wno-lifetime-safety-cross-tu-suggestions
+    -Wno-lifetime-safety-invalidation
+    -Wno-experimental-lifetime-safety-field-origin-escape
+  )
+
+  if(COMPILER_IS_GNU)
+    # https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80635
+    # Despite the bug being closed, false-positives still seen in GCC-13.
+    target_compile_options(${TARGET} PRIVATE -Wno-maybe-uninitialized)
+  endif(COMPILER_IS_GNU)
+
+  if(COMPILER_IS_LIKE_GNU)
+    target_compile_options(${TARGET} PRIVATE
+      -pedantic-errors
+      ${COMMON_GNU_OPTIONS}
+    )
+
+    if(COMPILER_IS_CLANG)
+      if(IS_DEBUG_BUILD)
+        target_compile_options(${TARGET} PRIVATE -fstandalone-debug)
+      endif()
+      target_compile_options(${TARGET} PRIVATE ${COMMON_CLANG_OPTIONS})
+    endif()
+  endif(COMPILER_IS_LIKE_GNU)
+
+  if(MSVC)
+    # Specify /EHs for exception handling.
+    target_compile_options(${TARGET} PRIVATE
+      /bigobj
+      /EHsc
+      /W4
+      /wd4018 # '>=': signed/unsigned mismatch (Comes from protobuf library)
+      /wd4068 # unknown pragma
+      /wd4127 # conditional expression is constant
+      /wd4201 # nonstandard extension used: nameless struct/union (Comes from protobuf library)
+      /wd4244 # 'conversion' conversion from 'type1' to 'type2', possible loss of data
+      /wd4267 # 'var' : conversion from 'size_t' to 'type', possible loss of data
+      /wd4324 # 'struct_name' : structure was padded due to __declspec(align())
+      /wd4458 # declaration of 'identifier' hides class member
+      /wd4459 # declaration of 'identifier' hides global declaration
+      /wd4514 # 'function' : unreferenced inline function has been removed
+      /wd4571 # catch(...) semantics changed since Visual C++ 7.1; structured exceptions (SEH) are no longer caught
+      /wd4625 # 'derived class' : copy constructor was implicitly defined as deleted because a base class copy constructor is inaccessible or deleted
+      /wd4626 # 'derived class' : assignment operator was implicitly defined as deleted because a base class assignment operator is inaccessible or deleted
+      /wd4710 # 'function' : function not inlined
+      /wd4774 # 'function' : format string 'string' requires an argument of type 'type', but variadic argument number has type 'type'
+      /wd4820 # 'bytes' bytes padding added after construct 'member_name'
+      /wd5026 # 'type': move constructor was implicitly defined as deleted
+      /wd5027 # 'type': move assignment operator was implicitly defined as deleted
+    )
+    if (${DAWN_WERROR})
+      target_compile_options(${TARGET} PRIVATE /WX)
+    endif()
+
+    # Some versions of MSVC ignores the [[noreturn]] on ~InternalCompilerError(), triggering a
+    # warning if it is the last statement on a function that has a return value.
+    target_compile_options(${TARGET} PRIVATE
+      /wd4715 # not all control paths return a value
+    )
+
+    if(COMPILER_IS_CLANG_CL)
+      # When building with clang-cl on Windows, try to match our clang build
+      # options as much as possible.
+      target_compile_options(${TARGET} PRIVATE
+        ${COMMON_GNU_OPTIONS}
+        ${COMMON_CLANG_OPTIONS}
+
+        # Disable warnings that are usually disabled in downstream deps for
+        # gcc/clang, but aren't for clang-cl.
+        -Wno-global-constructors
+        -Wno-zero-as-null-pointer-constant
+        -Wno-shorten-64-to-32
+        -Wno-shadow-field-in-constructor
+        -Wno-reserved-id-macro
+        -Wno-language-extension-token
+      )
+    else()
+      if(NOT $CMAKE_BUILD_TYPE STREQUAL "Debug")
+        # MSVC sometimes warns code is unreachable after inlining of code, which
+        # is impossible to silence with pragmas.
+        target_compile_options(${TARGET} PRIVATE
+          /wd4702 # unreachable code
+        )
+      endif()
+    endif()
+  endif()
+
+  if (WIN32)
+    target_compile_definitions(${TARGET} INTERFACE "NOMINMAX")
+  endif()
+
+  if(TINT_RANDOMIZE_HASHES)
+    if(NOT DEFINED TINT_HASH_SEED)
+      string(RANDOM LENGTH 16 ALPHABET "0123456789abcdef" seed)
+      set(TINT_HASH_SEED "0x${seed}" CACHE STRING "Tint hash seed value")
+      message("Using TINT_HASH_SEED: ${TINT_HASH_SEED}")
+    endif()
+
+    target_compile_definitions(${TARGET} PUBLIC "-DTINT_HASH_SEED=${TINT_HASH_SEED}")
+  endif()
+endfunction()
+
+function(tint_spvheaders_compile_options TARGET)
+  target_link_libraries(${TARGET} PRIVATE SPIRV-Headers)
+  target_include_directories(${TARGET} PRIVATE "${TINT_SPIRV_HEADERS_DIR}/include")
+endfunction()
+
+function(tint_spvtools_compile_options TARGET)
+  target_link_libraries(${TARGET} PRIVATE SPIRV-Tools)
+  target_include_directories(${TARGET} PRIVATE "${TINT_SPIRV_TOOLS_DIR}/include")
+endfunction()
+
+function(tint_lib_compile_options TARGET)
+  if (TINT_ENABLE_INSTALL)
+    install(TARGETS ${TARGET}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
+  endif()
+  tint_default_compile_options(${TARGET})
+endfunction()
+
+function(tint_proto_compile_options TARGET)
+  if (TINT_ENABLE_INSTALL)
+    install(TARGETS ${TARGET}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
+  endif()
+  tint_core_compile_options(${TARGET})
+endfunction()
+
+function(tint_test_compile_options TARGET)
+  tint_default_compile_options(${TARGET})
+  set_target_properties(${TARGET} PROPERTIES FOLDER "Tests")
+
+  if(NOT MSVC)
+    target_compile_options(${TARGET} PRIVATE
+      -Wno-global-constructors
+      -Wno-weak-vtables
+    )
+  endif()
+endfunction()
+
+function(tint_bench_compile_options TARGET)
+  tint_core_compile_options(${TARGET})
+  add_dependencies(${TARGET} tint_generate_benchmark_inputs)
+  target_include_directories(${TARGET} PUBLIC "${DAWN_BUILD_GEN_DIR}")
+  set_target_properties(${TARGET} PROPERTIES FOLDER "Benchmarks")
+endfunction()
+
+function(tint_fuzz_compile_options TARGET)
+  tint_core_compile_options(${TARGET})
+  set_target_properties(${TARGET} PROPERTIES FOLDER "Fuzzers")
+endfunction()
+
+function(tint_cmd_compile_options TARGET)
+  tint_default_compile_options(${TARGET})
+
+  if(MSVC AND IS_DEBUG_BUILD)
+    # TODO(crbug.com/tint/1749): both msvc and clang builds stack overflow on
+    # debug builds. Increase the initial stack size to 4 MB (default is 1MB).
+    target_link_options(${TARGET} PRIVATE "/STACK:4194304")
+  endif()
+endfunction()
+
+function(tint_test_cmd_compile_options TARGET)
+  tint_test_compile_options(${TARGET})
+
+  if(MSVC AND IS_DEBUG_BUILD)
+    # TODO(crbug.com/tint/1749): both msvc and clang builds stack overflow on
+    # debug builds. Increase the initial stack size to 4 MB (default is 1MB).
+    target_link_options(${TARGET} PRIVATE "/STACK:4194304")
+  endif()
+
+  target_link_libraries(${TARGET} PRIVATE gmock)
+endfunction()
+
+function(tint_bench_cmd_compile_options TARGET)
+  tint_bench_compile_options(${TARGET})
+  target_link_libraries(${TARGET} PRIVATE benchmark::benchmark)
+endfunction()
+
+function(tint_fuzz_cmd_compile_options TARGET)
+  tint_fuzz_compile_options(${TARGET})
+
+  if(NOT "${TINT_LIB_FUZZING_ENGINE_LINK_OPTIONS}" STREQUAL "")
+    # This is set when the fuzzers are being built by OSS-Fuzz. In this case the
+    # variable provides the necessary linker flags, and OSS-Fuzz will take care
+    # of passing suitable compiler flags.
+    target_link_options(${TARGET} PUBLIC ${TINT_LIB_FUZZING_ENGINE_LINK_OPTIONS})
+  else()
+    # When the fuzzers are being built outside of OSS-Fuzz, specific libFuzzer
+    # arguments to enable fuzzing are used.
+    target_link_options(${TARGET} PUBLIC -fsanitize=fuzzer -fsanitize-coverage=trace-cmp)
+  endif()
+
+  # Link the version of tint_api with -sanitize=fuzzer enabled
+  target_link_libraries(${TARGET} PRIVATE "tint_api_sanitize_fuzzer")
+endfunction()
+
+# TODO(crbug.com/tint/2223): Remove this when fuzzers are fully migrated to gen build
+function(tint_fuzzer_compile_options TARGET)
+  tint_fuzz_cmd_compile_options(${TARGET})
+  target_link_libraries(${TARGET} PRIVATE "tint_api_sanitize_fuzzer")
+endfunction()
+
+if(TINT_ENABLE_BREAK_IN_DEBUGGER)
+  set_source_files_properties(utils/ice/debugger.cc
+    PROPERTIES COMPILE_DEFINITIONS "TINT_ENABLE_BREAK_IN_DEBUGGER=1")
 endif()
 
-if(BUILD_SHARED_LIBS)
-    set(taint_name Taint-shared)
+################################################################################
+# Benchmarks
+################################################################################
+if(TINT_BUILD_BENCHMARKS)
+  set(SCRIPT "${TINT_ROOT_SOURCE_DIR}/src/tint/cmd/bench/generate_benchmark_inputs.py")
+  set(GENERATED_HEADER_REL_PATH "gen/src/tint/cmd/bench/benchmark_inputs.h")
+  set(GENERATED_HEADER_ABS_PATH "${Dawn_BINARY_DIR}/${GENERATED_HEADER_REL_PATH}")
+  set(ARGS ${Python3_EXECUTABLE} ${SCRIPT} header ${Dawn_BINARY_DIR} ${GENERATED_HEADER_REL_PATH})
+  add_custom_command(
+    COMMAND ${ARGS}
+    OUTPUT ${GENERATED_HEADER_ABS_PATH}
+    DEPENDS ${SCRIPT}
+    DEPFILE ${GENERATED_HEADER_ABS_PATH}.d
+    COMMENT "Tint benchmark: Generating ${GENERATED_HEADER_ABS_PATH}."
+  )
+  add_custom_target(tint_generate_benchmark_inputs DEPENDS ${GENERATED_HEADER_ABS_PATH})
+endif()
+
+################################################################################
+# Functions used by BUILD.cmake files
+# The CMake build handles the target kinds in different ways:
+# 'cmd'       - Translates to a CMake executable target.
+# 'lib'       - Translates to a CMake static library.
+# 'test'      - Translates to a CMake object library, configured for compiling and
+#               linking against google-test.
+# 'bench'     - Translates to a CMake object library, configured for compiling and
+#               linking against google-benchmark.
+# 'fuzz'      - Translates to a CMake object library, configured for compiling and
+#               linking against libfuzzer.
+# 'test_cmd'  - Translates to a CMake executable target linked against google-test.
+# 'bench_cmd' - Translates to a CMake executable target linked against google-benchmark.
+# 'fuzz_cmd'  - Translates to a CMake executable target linked against libfuzz.
+# See also: docs/tint/gen.md
+################################################################################
+
+# tint_check_target_is_enabled(IS_ENABLED KIND)
+#
+# Checks whether a target of the kind KIND is enabled.
+# Assigns TRUE or FALSE to IS_ENABLED based on whether the target is enabled.
+#
+# Parameters:
+#   IS_ENABLED - the output variable
+#   KIND       - the target kind
+function(tint_check_target_is_enabled IS_ENABLED KIND)
+  set(IS_ENABLED FALSE PARENT_SCOPE) # Default to disabled
+  if(${KIND} STREQUAL cmd)
+    if(TINT_BUILD_CMD_TOOLS)
+      set(IS_ENABLED TRUE PARENT_SCOPE)
+    endif()
+  elseif((${KIND} STREQUAL lib) OR (${KIND} STREQUAL proto))
+    set(IS_ENABLED TRUE PARENT_SCOPE)
+  elseif((${KIND} STREQUAL test) OR (${KIND} STREQUAL test_cmd))
+    if(TINT_BUILD_TESTS)
+      set(IS_ENABLED TRUE PARENT_SCOPE)
+    endif()
+  elseif((${KIND} STREQUAL bench) OR (${KIND} STREQUAL bench_cmd))
+    if(TINT_BUILD_BENCHMARKS)
+      set(IS_ENABLED TRUE PARENT_SCOPE)
+    endif()
+  elseif((${KIND} STREQUAL fuzz) OR (${KIND} STREQUAL fuzz_cmd))
+    if(TINT_BUILD_FUZZERS)
+      set(IS_ENABLED TRUE PARENT_SCOPE)
+    endif()
+  else()
+    message(FATAL_ERROR "unhandled target kind ${KIND}")
+  endif()
+endfunction()
+
+# tint_add_target(TARGET KIND [SOURCES...])
+#
+# Registers a Tint target with the provided sources.
+# Additional sources can be appended with subsequent calls to tint_target_add_sources()
+#
+# Parameters:
+#   TARGET   - The target name
+#   KIND     - The target kind
+#   SOURCES  - a list of source files, relative to this directory
+function(tint_add_target TARGET KIND)
+  set(TARGET "${TARGET}${TINT_TARGET_SUFFIX}") # Apply suffix
+  set(SOURCES ${ARGN})
+
+  tint_check_target_is_enabled(IS_ENABLED ${KIND})
+  if(NOT IS_ENABLED)
+    return() # Target is disabled via build flags
+  endif()
+
+  if(${KIND} STREQUAL lib)
+    add_library(${TARGET} STATIC EXCLUDE_FROM_ALL)
+    tint_lib_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL proto)
+    add_library(${TARGET} STATIC EXCLUDE_FROM_ALL)
+    list(APPEND TINT_PROTO_TARGETS ${TARGET})
+    set(TINT_PROTO_TARGETS ${TINT_PROTO_TARGETS} PARENT_SCOPE)
+    tint_proto_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL cmd)
+    add_executable(${TARGET})
+    tint_cmd_compile_options(${TARGET})
+    if (TINT_ENABLE_INSTALL)
+      install(TARGETS "${TARGET}")
+    endif()
+  elseif(${KIND} STREQUAL test_cmd)
+    add_executable(${TARGET})
+    tint_test_cmd_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL bench_cmd)
+    add_executable(${TARGET})
+    tint_bench_cmd_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL fuzz_cmd)
+    add_executable(${TARGET})
+    tint_fuzz_cmd_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL test)
+    add_library(${TARGET} OBJECT EXCLUDE_FROM_ALL)
+    tint_test_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL bench)
+    add_library(${TARGET} OBJECT EXCLUDE_FROM_ALL)
+    tint_bench_compile_options(${TARGET})
+  elseif(${KIND} STREQUAL fuzz)
+    add_library(${TARGET} OBJECT EXCLUDE_FROM_ALL)
+    tint_fuzz_compile_options(${TARGET})
+  else()
+    message(FATAL_ERROR "unhandled target kind ${KIND}")
+  endif()
+
+  # Add the sources to the target
+  target_sources(${TARGET} PRIVATE ${SOURCES})
+endfunction()
+
+# tint_target_add_sources(TARGET [SOURCES...])
+#
+# Adds source files to a Tint target
+#
+# Parameters:
+#   TARGET   - The target name
+#   KIND     - The target kind
+#   SOURCES  - a list of source files, relative to this directory
+function(tint_target_add_sources TARGET KIND)
+  set(TARGET "${TARGET}${TINT_TARGET_SUFFIX}") # Apply suffix
+  set(SOURCES ${ARGN})
+
+  tint_check_target_is_enabled(IS_ENABLED ${KIND})
+  if(NOT IS_ENABLED)
+    return() # Target is disabled via build flags
+  endif()
+
+  target_sources(${TARGET} PRIVATE ${SOURCES})
+endfunction()
+
+# tint_target_add_dependencies(TARGET DEPENDENCIES...)
+#
+# Adds dependencies to a Tint target.
+#
+# Parameters:
+#   TARGET       - The target name
+#   KIND         - The target kind
+#   DEPENDENCIES - a list of target names
+function(tint_target_add_dependencies TARGET KIND)
+  set(TARGET "${TARGET}${TINT_TARGET_SUFFIX}") # Apply suffix
+  set(DEPENDENCIES ${ARGN})
+
+  tint_check_target_is_enabled(IS_ENABLED ${KIND})
+  if(NOT IS_ENABLED)
+    return() # Target is disabled via build flags
+  endif()
+
+  # Apply target suffix
+  set(SUFFIXED_DEPENDENCIES "")
+  foreach(DEPENDENCY ${DEPENDENCIES})
+    list(APPEND SUFFIXED_DEPENDENCIES "${DEPENDENCY}${TINT_TARGET_SUFFIX}")
+  endforeach()
+
+  # Register the dependencies
+  target_link_libraries(${TARGET} PRIVATE ${SUFFIXED_DEPENDENCIES})
+endfunction()
+
+# tint_target_add_external_dependencies(TARGET KIND DEPENDENCIES...)
+#
+# Adds external dependencies to a Tint target.
+#
+# Parameters:
+#   TARGET       - The target name
+#   KIND         - The target kind
+#   DEPENDENCIES - a list of external target names
+#
+# See src/tint/externals.json for the list of external dependencies.
+function(tint_target_add_external_dependencies TARGET KIND)
+  set(TARGET "${TARGET}${TINT_TARGET_SUFFIX}") # Apply suffix
+  set(DEPENDENCIES ${ARGN})
+
+  tint_check_target_is_enabled(IS_ENABLED ${KIND})
+  if(NOT IS_ENABLED)
+    return() # Target is disabled via build flags
+  endif()
+
+  foreach(DEPENDENCY ${DEPENDENCIES})  # Each external dependency requires special handling...
+    if(${DEPENDENCY} STREQUAL "abseil")
+      target_link_libraries(${TARGET} PRIVATE
+        absl::strings
+      )
+
+      if(NOT MSVC)
+        target_compile_options(${TARGET} PUBLIC
+          -Wno-gcc-compat
+          -Wno-unreachable-code-break
+          -Wno-nullability-extension
+          -Wno-shadow
+        )
+      endif()
+
+    elseif(${DEPENDENCY} STREQUAL "dl")
+      target_link_libraries(${TARGET} PRIVATE ${CMAKE_DL_LIBS})
+    elseif(${DEPENDENCY} STREQUAL "dxc-include")
+      target_include_directories(${TARGET} PRIVATE "${DAWN_THIRD_PARTY_DIR}/directx-shader-compiler/src/include")
+    elseif(${DEPENDENCY} STREQUAL "dxcompiler-for-fuzzer")
+      if(TINT_BUILD_FUZZERS AND DAWN_USE_BUILT_DXC) # TODO: and target arch is not x86
+        target_link_libraries(${TARGET} PRIVATE dxcompiler)
+      endif()
+    elseif(${DEPENDENCY} STREQUAL "glslang")
+      target_link_libraries(${TARGET} PRIVATE glslang)
+      if(NOT MSVC)
+        target_compile_options(${TARGET} PRIVATE
+          -Wno-reserved-id-macro
+          -Wno-shadow-field-in-constructor
+          -Wno-shadow
+          -Wno-weak-vtables
+        )
+      endif()
+    elseif(${DEPENDENCY} STREQUAL "glslang-res-limits")
+      target_link_libraries(${TARGET} PRIVATE
+        glslang-default-resource-limits
+      )
+    elseif(${DEPENDENCY} STREQUAL "google-benchmark")
+      set_target_properties(${TARGET} PROPERTIES FOLDER "Benchmarks")
+      target_link_libraries(${TARGET} PRIVATE benchmark::benchmark)
+    elseif(${DEPENDENCY} STREQUAL "gtest")
+      target_include_directories(${TARGET} PRIVATE ${gmock_SOURCE_DIR}/include)
+      target_link_libraries(${TARGET} PRIVATE gmock)
+    elseif(${DEPENDENCY} STREQUAL "libprotobuf-mutator")
+      target_link_libraries(${TARGET} PRIVATE libprotobuf-mutator)
+    elseif(${DEPENDENCY} STREQUAL "mesa")
+      if (NOT TINT_BUILD_MESA)
+        message(FATAL_ERROR "unexpected external dependency ${DEPENDENCY} w/o enabling TINT_BUILD_MESA")
+      endif()
+      add_dependencies(${TARGET} mesa)
+    elseif(${DEPENDENCY} STREQUAL "metal")
+      find_library(CoreGraphicsFramework CoreGraphics REQUIRED)
+      find_library(FoundationFramework Foundation REQUIRED)
+      find_library(MetalFramework Metal REQUIRED)
+      target_link_libraries(${TARGET} PRIVATE
+        ${CoreGraphicsFramework}
+        ${FoundationFramework}
+        ${MetalFramework}
+      )
+    elseif(${DEPENDENCY} STREQUAL "spirv-headers")
+      tint_spvheaders_compile_options(${TARGET})
+    elseif(${DEPENDENCY} STREQUAL "spirv-tools")
+      tint_spvtools_compile_options(${TARGET})
+    elseif(${DEPENDENCY} STREQUAL "spirv-opt-internal")
+      target_link_libraries(${TARGET} PRIVATE
+        SPIRV-Tools-opt
+      )
+      target_include_directories(${TARGET} PRIVATE
+        "${TINT_SPIRV_TOOLS_DIR}"
+        "${TINT_SPIRV_TOOLS_DIR}/include"
+        "${TINT_SPIRV_TOOLS_DIR}/source"
+        "${spirv-tools_BINARY_DIR}"
+      )
+    elseif(${DEPENDENCY} STREQUAL "thread")
+      find_package(Threads REQUIRED)
+      target_link_libraries(${TARGET} PRIVATE Threads::Threads)
+    elseif(${DEPENDENCY} STREQUAL "vulkan-headers")
+      target_link_libraries(${TARGET} PRIVATE Vulkan::Headers)
+    elseif(${DEPENDENCY} STREQUAL "libvulkan")
+      if (NOT TINT_BUILD_FUZZER_VULKAN_SUPPORT)
+        message(FATAL_ERROR "unexpected external dependency ${DEPENDENCY} w/o enabling TINT_BUILD_FUZZER_VULKAN_SUPPORT")
+      endif()
+      target_link_libraries(${TARGET} PRIVATE Vulkan::Loader)
+    elseif(${DEPENDENCY} STREQUAL "winsock")
+      target_link_libraries(${TARGET} PRIVATE ws2_32)
+    elseif(${DEPENDENCY} STREQUAL "src_utils")
+      target_link_libraries(${TARGET} PRIVATE dawn_shared_utils)
+    elseif(${DEPENDENCY} STREQUAL "src_utils_chromium_test_compat")
+      target_link_libraries(${TARGET} PRIVATE dawn_shared_utils_chromium_test_compat)
+    elseif(${DEPENDENCY} STREQUAL "src_utils_crash_handler")
+      target_link_libraries(${TARGET} PRIVATE dawn_crash_handler)
+    else()
+      message(FATAL_ERROR "unhandled external dependency ${DEPENDENCY}")
+    endif()
+  endforeach()
+endfunction()
+
+# tint_target_set_output_name(TARGET KIND OUTPUT_NAME)
+#
+# Overrides the output name for the given target
+#
+# Parameters:
+#   TARGET      - The target name
+#   KIND        - The target kind
+#   OUTPUT_NAME - the new name for the target output
+function(tint_target_set_output_name TARGET KIND OUTPUT_NAME)
+  set(TARGET "${TARGET}${TINT_TARGET_SUFFIX}") # Apply suffix
+  tint_check_target_is_enabled(IS_ENABLED ${KIND})
+  if(NOT IS_ENABLED)
+    return() # Target is disabled via build flags
+  endif()
+
+  set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME ${OUTPUT_NAME})
+
+  # Create an alias target with the name OUTPUT_NAME to TARGET
+  if(${KIND} STREQUAL lib)
+    add_library(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL test)
+    add_library(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL bench)
+    add_library(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL fuzz)
+    add_library(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL cmd)
+    add_executable(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL test_cmd)
+    add_executable(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL bench_cmd)
+    add_executable(${OUTPUT_NAME} ALIAS ${TARGET})
+  elseif(${KIND} STREQUAL fuzz_cmd)
+    add_executable(${OUTPUT_NAME} ALIAS ${TARGET})
+  else()
+    message(FATAL_ERROR "unhandled target kind ${KIND}")
+  endif()
+endfunction()
+
+################################################################################
+# Include the generated build files
+################################################################################
+if(TINT_BUILD_FUZZERS)
+  if(NOT COMPILER_IS_CLANG)
+    message(FATAL_ERROR "TINT_BUILD_FUZZERS can only be enabled with the Clang toolchain")
+  endif()
+
+  # Save the current build flags
+  set(SAVE_TINT_BUILD_CMD_TOOLS ${TINT_BUILD_CMD_TOOLS})
+  set(SAVE_TINT_BUILD_TESTS ${TINT_BUILD_TESTS})
+  set(SAVE_TINT_BUILD_BENCHMARKS ${TINT_BUILD_BENCHMARKS})
+  set(SAVE_TINT_BUILD_FUZZERS ${TINT_BUILD_FUZZERS})
+  set(SAVE_TINT_TARGET_SUFFIX ${TINT_TARGET_SUFFIX})
+
+  # Declare the targets with fuzzers disabled
+  set(TINT_BUILD_FUZZERS FALSE)
+  include("BUILD.cmake")
+
+  # Now redeclare the fuzzers targets with a '_sanitize_fuzzer' target suffix
+  # Enabling TINT_BUILD_FUZZERS will enable the -fsanitize=fuzzer compilation flag for these
+  # targets.
+  set(TINT_TARGET_SUFFIX "_sanitize_fuzzer")
+  set(TINT_BUILD_FUZZERS TRUE)
+  set(TINT_BUILD_CMD_TOOLS FALSE)
+  set(TINT_BUILD_TESTS FALSE)
+  set(TINT_BUILD_BENCHMARKS FALSE)
+  include("BUILD.cmake")
+
+  # Restore the build flags
+  set(TINT_BUILD_CMD_TOOLS ${SAVE_TINT_BUILD_CMD_TOOLS})
+  set(TINT_BUILD_TESTS ${SAVE_TINT_BUILD_TESTS})
+  set(TINT_BUILD_BENCHMARKS ${SAVE_TINT_BUILD_BENCHMARKS})
+  set(TINT_BUILD_FUZZERS ${SAVE_TINT_BUILD_FUZZERS})
+  set(TINT_TARGET_SUFFIX ${SAVE_TINT_TARGET_SUFFIX})
 else()
-    set(taint_name Taint-static)
+  # Fuzzers not enabled. Just include BUILD.cmake with the current flags.
+  include("BUILD.cmake")
+endif(TINT_BUILD_FUZZERS)
+
+
+################################################################################
+# Generate protobuf sources
+################################################################################
+if (DAWN_BUILD_PROTOBUF)
+  foreach(PROTO_TARGET ${TINT_PROTO_TARGETS})
+    generate_protos(
+      TARGET ${PROTO_TARGET}
+      IMPORT_DIRS "${TINT_ROOT_SOURCE_DIR}"
+      PROTOC_OUT_DIR "${DAWN_BUILD_GEN_DIR}")
+    target_include_directories(${PROTO_TARGET} PRIVATE "${DAWN_BUILD_GEN_DIR}/src/tint/")
+    target_include_directories(${PROTO_TARGET} PUBLIC "${DAWN_BUILD_GEN_DIR}")
+    target_link_libraries(${PROTO_TARGET} PUBLIC libprotobuf)
+  endforeach()
 endif()
 
-add_library(${taint_name}
-    taint.cc
-)
-target_taint_compile_options(${taint_name})
-add_library(Taint::${taint_name} ALIAS ${taint_name})
-add_library(Taint::Taint ALIAS ${taint_name})
-target_include_directories(${taint_name} PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>")
-target_include_directories(${taint_name} PUBLIC "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-target_compile_definitions(${taint_name} PRIVATE "$<$<BOOL:${BUILD_SHARED_LIBS}>:TAINT_BUILDING_SHARED>")
-target_compile_features(${taint_name} PRIVATE cxx_std_20)
-target_link_libraries(${taint_name} PRIVATE taint_tint)
-set_property(TARGET ${taint_name} PROPERTY CXX_VISIBILITY_PRESET hidden)
-if(BUILD_SHARED_LIBS AND WIN32)
-    set_property(TARGET ${taint_name} PROPERTY PREFIX "")
-endif()
-if(BUILD_SHARED_LIBS OR NOT MSVC)
-    set_property(TARGET ${taint_name} PROPERTY OUTPUT_NAME taint)
-endif()
-if(BUILD_SHARED_LIBS)
-    check_linker_flag(CXX "-Wl,--version-script=${PROJECT_SOURCE_DIR}/taint.map" TAINT_SUPPORT_VERSION_SCRIPT)
-    if(TAINT_SUPPORT_VERSION_SCRIPT)
-        target_link_options(${taint_name} PRIVATE "-Wl,--version-script=${PROJECT_SOURCE_DIR}/taint.map")
-    endif()
+
+################################################################################
+# Bespoke target settings
+################################################################################
+if(MSVC)
+  target_sources(tint_api PRIVATE tint.natvis)
 endif()
 
-if(TAINT_BUILD_SPV2WGSL)
-    enable_language(C)
-    add_executable(spv2wgsl spv2wgsl.c)
-    target_taint_compile_options(spv2wgsl)
-    target_link_Libraries(spv2wgsl PRIVATE Taint::Taint)
-endif()
 
-if(TAINT_INSTALL)
-    install(FILES include/taint.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-    if(MSVC)
-        set(INSTALL_CMAKEDIR_DEFAULT "cmake")
-    else()
-        set(INSTALL_CMAKEDIR_DEFAULT "${CMAKE_INSTALL_LIBDIR}/cmake/Taint")
-    endif()
-    set(TAINT_INSTALL_CMAKEDIR "${INSTALL_CMAKEDIR_DEFAULT}" CACHE PATH "Taint CMake install dir")
-    if(BUILD_SHARED_LIBS)
-        install(TARGETS ${taint_name} ${install_spirv_tools_opt} EXPORT taintExports)
-        install(EXPORT taintExports NAMESPACE Taint:: FILE TaintSharedTargets.cmake DESTINATION "${TAINT_INSTALL_CMAKEDIR}")
-        export(TARGETS ${taint_name} ${install_spirv_tools_opt} NAMESPACE Taint:: FILE TaintSharedTargets.cmake)
-    else()
-        install(TARGETS ${taint_name} ${install_spirv_tools_opt} taint_tint EXPORT taintExports)
-        install(EXPORT taintExports NAMESPACE Taint:: FILE TaintStaticTargets.cmake DESTINATION "${TAINT_INSTALL_CMAKEDIR}")
-        export(TARGETS ${taint_name} taint_tint ${install_spirv_tools_opt} NAMESPACE Taint:: FILE TaintStaticTargets.cmake)
-    endif()
-    configure_file(cmake/TaintConfig.cmake "TaintConfig.cmake" COPYONLY)
-    install(FILES cmake/TaintConfig.cmake DESTINATION "${TAINT_INSTALL_CMAKEDIR}")
+################################################################################
+# Unit tests
+################################################################################
+if(TINT_BUILD_TESTS)
+  add_test(NAME tint_unittests COMMAND tint_cmd_test_test_cmd)
+endif(TINT_BUILD_TESTS)
 
-    configure_file(cmake/taint.pc.in taint.pc @ONLY)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/taint.pc" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
 
-    if(TAINT_BUILD_SPV2WGSL)
-        install(TARGETS spv2wgsl)
-    endif()
+################################################################################
+# Target aliases
+################################################################################
+add_library(libtint ALIAS tint_api)
+
+
+################################################################################
+# Install rules
+################################################################################
+if (TINT_ENABLE_INSTALL)
+  # We need to recurse all folders and include all headers because tint.h includes most headers from src/tint
+  file(GLOB TINT_HEADERS "${DAWN_INCLUDE_DIR}/tint/*.h")
+
+  install(FILES ${TINT_HEADERS}  DESTINATION  ${CMAKE_INSTALL_INCLUDEDIR}/tint/)
+
+  file(GLOB_RECURSE TINT_SRC_HEADERS RELATIVE ${TINT_ROOT_SOURCE_DIR} "*.h")
+
+  foreach(TINT_HEADER_FILE ${TINT_SRC_HEADERS})
+      get_filename_component(TINT_HEADER_DIR ${TINT_HEADER_FILE} DIRECTORY)
+      install(FILES ${TINT_ROOT_SOURCE_DIR}/${TINT_HEADER_FILE}  DESTINATION  ${CMAKE_INSTALL_INCLUDEDIR}/src/tint/${TINT_HEADER_DIR})
+  endforeach ()
 endif()
